@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+- Mouse-wheel input over the BTW overlay now scrolls its own transcript in Pi
+  fullscreen mode instead of the main session underneath it. Scroll boundaries
+  do not leak wheel input, and scrolling does not steal keyboard focus. Legacy
+  raw mouse input and keyboard scrolling remain supported.
+
 ## [0.8.1] - 2026-11-03
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1 and 1.5.0.

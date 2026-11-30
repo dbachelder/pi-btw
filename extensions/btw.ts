@@ -38,6 +38,7 @@ import {
   type OverlayHandle,
   type OverlayOptions,
   type TUI,
+  type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { loadBtwExtensionResources, readBtwExtensionSources, readBtwWorkspaceMode } from "./btw-extension-tools";
 import { createBtwSshWorkspace, type BtwSshWorkspace } from "./btw-ssh-workspace";
@@ -1543,6 +1544,25 @@ export class BtwOverlayComponent extends Container implements Focusable {
     if (this.managesMouseReporting) {
       this.tui.terminal?.write?.("\x1b[?1000l\x1b[?1006l");
     }
+  }
+
+  // Fullscreen Pi dispatches normalized mouse input before handleInput.
+  // Container handlers also return the target and coordinate transform.
+  override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
+    if (event.type !== "wheel") return undefined;
+    if (event.wheelDelta) this.scrollTranscript(event.wheelDelta);
+    // Consume even at a scroll boundary, otherwise Pi scrolls the transcript
+    // underneath the overlay. Wheel input must not change keyboard focus.
+    return {
+      handled: true,
+      target: {
+        component: this,
+        originX: event.screenX - event.x,
+        originY: event.screenY - event.y,
+        width: event.width,
+        height: event.height,
+      },
+    };
   }
 
   private getMouseScrollDelta(data: string): number | null {
