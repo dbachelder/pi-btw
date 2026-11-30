@@ -94,6 +94,7 @@ pi install /absolute/path/to/pi-btw
 
 ## Overlay controls
 
+- the focused composer keeps the terminal cursor at the BTW input for IME candidate positioning, including during background main-session redraws
 - mouse-wheel input over BTW scrolls its transcript without scrolling the main session, including at the top/bottom boundaries; recent Pi fullscreen versions route wheel input outside BTW to the main session (on Pi 0.85.x, switch focus to the main editor first)
 - `Up` / `Down` and `PageUp` / `PageDown` scroll the focused BTW transcript (Up/Down navigate suggestions while slash completion is open)
 - `Alt+w` toggles the overlay between the framed window layout (inset from the terminal edges) and a full-width layout

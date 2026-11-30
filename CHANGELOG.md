@@ -5,6 +5,10 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Fixed
+- The focused BTW composer preserves Pi’s cursor-position marker, so IME
+  candidate windows follow the side input instead of the main transcript.
+  Background redraws keep the terminal cursor at the composer, and framed
+  and full-width layouts retain their alignment.
 - Mouse-wheel input over the BTW overlay now scrolls its own transcript in Pi
   fullscreen mode instead of the main session underneath it. Scroll boundaries
   do not leak wheel input, and scrolling does not steal keyboard focus. Legacy
