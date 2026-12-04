@@ -38,6 +38,7 @@ import {
   type OverlayHandle,
   type OverlayOptions,
   type TUI,
+  type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { loadBtwExtensionResources, readBtwExtensionSources, readBtwWorkspaceMode } from "./btw-extension-tools";
 import { createBtwSshWorkspace, type BtwSshWorkspace } from "./btw-ssh-workspace";
@@ -1537,6 +1538,25 @@ export class BtwOverlayComponent extends Container implements Focusable {
     }
   }
 
+  // Fullscreen Pi dispatches normalized mouse input before handleInput.
+  // Container handlers also return the target and coordinate transform.
+  override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
+    if (event.type !== "wheel") return undefined;
+    if (event.wheelDelta) this.scrollTranscript(event.wheelDelta);
+    // Consume even at a scroll boundary, otherwise Pi scrolls the transcript
+    // underneath the overlay. Wheel input must not change keyboard focus.
+    return {
+      handled: true,
+      target: {
+        component: this,
+        originX: event.screenX - event.x,
+        originY: event.screenY - event.y,
+        width: event.width,
+        height: event.height,
+      },
+    };
+  }
+
   private getMouseScrollDelta(data: string): number | null {
     const match = data.match(/^\x1b\[<(\d+);\d+;\d+[Mm]$/);
     if (!match) {
@@ -1588,23 +1608,16 @@ export class BtwOverlayComponent extends Container implements Focusable {
   private inputFrameLine(dialogWidth: number): string {
     const borderColumns = this.borderless ? 0 : 2;
     const targetWidth = Math.max(1, dialogWidth - borderColumns);
-    const previousFocused = this.input.focused;
-    // Input.render() emits CURSOR_MARKER when focused. In overlay mode that APC marker
-    // can skew width/composition on this one row before the TUI strips it, producing a
-    // right-edge notch and shifted border. Render the embedded input unfocused here so
-    // the row stays geometrically stable while the overlay still owns keyboard input.
-    this.input.focused = false;
-    try {
-      const renderedInputLine = this.input.render(targetWidth)[0] ?? "";
-      const inputLine = truncateToWidth(renderedInputLine, targetWidth, "");
-      const padding = Math.max(0, targetWidth - visibleWidth(inputLine));
-      if (this.borderless) {
-        return `${inputLine}${" ".repeat(padding)}`;
-      }
-      return `${this.theme.fg("border", "│")}${inputLine}${" ".repeat(padding)}${this.theme.fg("border", "│")}`;
-    } finally {
-      this.input.focused = previousFocused;
+    // Preserve Input's focused CURSOR_MARKER so Pi can position the real
+    // terminal cursor (and IME candidates) at the BTW composer. Pi's width
+    // helpers treat the marker as zero-width, including inside the frame.
+    const renderedInputLine = this.input.render(targetWidth)[0] ?? "";
+    const inputLine = truncateToWidth(renderedInputLine, targetWidth, "");
+    const padding = Math.max(0, targetWidth - visibleWidth(inputLine));
+    if (this.borderless) {
+      return `${inputLine}${" ".repeat(padding)}`;
     }
+    return `${this.theme.fg("border", "│")}${inputLine}${" ".repeat(padding)}${this.theme.fg("border", "│")}`;
   }
 
   private fitRenderedLine(line: string, width: number): string {
