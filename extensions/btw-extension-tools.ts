@@ -15,9 +15,11 @@ function resolveSource(source: string, configPath: string): string {
   return resolve(dirname(configPath), source);
 }
 
-type BtwConfig = { extensions?: string[]; workspace?: "local" | "ssh" };
+type BtwSourceList = "extensions" | "providerExtensions";
+type BtwConfig = { extensions?: string[]; providerExtensions?: string[]; workspace?: "local" | "ssh" };
 
-async function readConfig(path: string, includeExtensions = true): Promise<BtwConfig | undefined> {
+/** Only the named source lists are validated, so an unrelated bad list cannot break this read. */
+async function readConfig(path: string, lists: readonly BtwSourceList[]): Promise<BtwConfig | undefined> {
   let text: string;
   try {
     text = await readFile(path, "utf8");
@@ -36,32 +38,51 @@ async function readConfig(path: string, includeExtensions = true): Promise<BtwCo
     throw new Error(`Invalid BTW config ${path}: expected an object.`);
   }
   const fields = Object.keys(config);
-  if (fields.some((field) => field !== "extensions" && field !== "workspace")) {
-    throw new Error(`Invalid BTW config ${path}: only "extensions" and "workspace" keys are supported.`);
+  if (fields.some((field) => field !== "extensions" && field !== "providerExtensions" && field !== "workspace")) {
+    throw new Error(`Invalid BTW config ${path}: only "extensions", "providerExtensions" and "workspace" keys are supported.`);
   }
   if ("workspace" in config && config.workspace !== "local" && config.workspace !== "ssh") {
     throw new Error(`Invalid BTW config ${path}: "workspace" must be "local" or "ssh".`);
   }
-  if (includeExtensions && "extensions" in config && (!Array.isArray(config.extensions) || config.extensions.some((source) => typeof source !== "string" || !source.trim()))) {
-    throw new Error(`Invalid BTW config ${path}: "extensions" must be an array of nonempty source strings.`);
+  const result: BtwConfig = "workspace" in config ? { workspace: config.workspace as "local" | "ssh" } : {};
+  for (const list of lists) {
+    if (!(list in config)) continue;
+    const sources: unknown = (config as Record<string, unknown>)[list];
+    if (!Array.isArray(sources) || sources.some((source) => typeof source !== "string" || !source.trim())) {
+      throw new Error(`Invalid BTW config ${path}: "${list}" must be an array of nonempty source strings.`);
+    }
+    result[list] = [...new Set(sources.map((source: string) => resolveSource(source.trim(), path)))];
   }
-  return {
-    ...(includeExtensions && "extensions" in config && Array.isArray(config.extensions) ? { extensions: [...new Set(config.extensions.map((source: string) => resolveSource(source.trim(), path)))] } : {}),
-    ...("workspace" in config ? { workspace: config.workspace as "local" | "ssh" } : {}),
-  };
+  return result;
 }
 
 /** Project lists replace global lists, including an explicit empty list. */
+async function readSourceList(list: BtwSourceList, options: { cwd: string; agentDir: string; projectTrusted: boolean }): Promise<string[]> {
+  const globalConfig = await readConfig(join(options.agentDir, "btw.json"), [list]);
+  const projectConfig = options.projectTrusted
+    ? await readConfig(join(options.cwd, ".pi", "btw.json"), [list])
+    : undefined;
+  return projectConfig?.[list] ?? globalConfig?.[list] ?? [];
+}
+
 export async function readBtwExtensionSources(options: {
   cwd: string;
   agentDir: string;
   projectTrusted: boolean;
 }): Promise<string[]> {
-  const globalSources = await readConfig(join(options.agentDir, "btw.json"));
-  const projectSources = options.projectTrusted
-    ? await readConfig(join(options.cwd, ".pi", "btw.json"))
-    : undefined;
-  return projectSources?.extensions ?? globalSources?.extensions ?? [];
+  return readSourceList("extensions", options);
+}
+
+/**
+ * Extensions whose model provider must be registered in the child itself. Providers
+ * such as pi-cursor-sdk only serve requests from a session where their extension is bound.
+ */
+export async function readBtwProviderExtensionSources(options: {
+  cwd: string;
+  agentDir: string;
+  projectTrusted: boolean;
+}): Promise<string[]> {
+  return readSourceList("providerExtensions", options);
 }
 
 /** Workspace selection is independent of extension tool loading, including ask mode. */
@@ -70,8 +91,8 @@ export async function readBtwWorkspaceMode(options: {
   agentDir: string;
   projectTrusted: boolean;
 }): Promise<"local" | "ssh"> {
-  const globalConfig = await readConfig(join(options.agentDir, "btw.json"), false);
-  const projectConfig = options.projectTrusted ? await readConfig(join(options.cwd, ".pi", "btw.json"), false) : undefined;
+  const globalConfig = await readConfig(join(options.agentDir, "btw.json"), []);
+  const projectConfig = options.projectTrusted ? await readConfig(join(options.cwd, ".pi", "btw.json"), []) : undefined;
   return projectConfig?.workspace ?? globalConfig?.workspace ?? "local";
 }
 
@@ -80,6 +101,13 @@ async function canonicalPath(path: string): Promise<string> {
     return await realpath(path);
   } catch {
     return resolve(path);
+  }
+}
+
+/** Drops every tool a provider extension registers, at load time or later. */
+class DiscardedToolMap<K, V> extends Map<K, V> {
+  override set(): this {
+    return this;
   }
 }
 
@@ -92,19 +120,26 @@ export async function loadBtwExtensionResources(options: {
   cwd: string;
   agentDir: string;
   sources: string[];
+  /** Loaded for their model providers and lifecycle only; their tools are never registered. */
+  providerSources?: string[];
   parentExtensionPaths: string[];
 }): Promise<ResourceLoader> {
   const agentDir = join(options.agentDir, "btw");
   const settingsManager = SettingsManager.inMemory();
   const packages = new DefaultPackageManager({ cwd: options.cwd, agentDir, settingsManager });
-  const selectedPaths = new Set<string>();
-  for (const source of options.sources) {
-    const resolved = await packages.resolveExtensionSources([source], { temporary: true });
-    const paths = resolved.extensions.filter((resource) => resource.enabled).map((resource) => resource.path);
-    if (paths.length === 0) throw new Error(`BTW source ${source} did not resolve to any extensions.`);
-    for (const path of paths) selectedPaths.add(path);
-  }
-  const paths = [...selectedPaths];
+  const resolveSources = async (sources: readonly string[]) => {
+    const selected = new Set<string>();
+    for (const source of sources) {
+      const resolved = await packages.resolveExtensionSources([source], { temporary: true });
+      const paths = resolved.extensions.filter((resource) => resource.enabled).map((resource) => resource.path);
+      if (paths.length === 0) throw new Error(`BTW source ${source} did not resolve to any extensions.`);
+      for (const path of paths) selected.add(path);
+    }
+    return selected;
+  };
+  const toolPaths = await resolveSources(options.sources);
+  const providerPaths = await resolveSources(options.providerSources ?? []);
+  const paths = [...new Set([...toolPaths, ...providerPaths])];
   const parentPaths = new Set(await Promise.all(options.parentExtensionPaths.map(canonicalPath)));
   for (const path of paths) {
     if (parentPaths.has(await canonicalPath(path))) {
@@ -125,5 +160,15 @@ export async function loadBtwExtensionResources(options: {
     additionalExtensionPaths: paths,
   });
   await loader.reload();
+  // An extension listed in both lists keeps its tools.
+  const toolExtensionPaths = new Set(await Promise.all([...toolPaths].map(canonicalPath)));
+  const providerOnlyPaths = new Set(
+    (await Promise.all([...providerPaths].map(canonicalPath))).filter((path) => !toolExtensionPaths.has(path)),
+  );
+  for (const extension of loader.getExtensions().extensions) {
+    if (providerOnlyPaths.has(await canonicalPath(extension.path))) {
+      extension.tools = new DiscardedToolMap();
+    }
+  }
   return loader;
 }

@@ -11,7 +11,7 @@ import {
   type AgentSession,
   type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
-import { loadBtwExtensionResources, readBtwExtensionSources, readBtwWorkspaceMode } from "../extensions/btw-extension-tools";
+import { loadBtwExtensionResources, readBtwExtensionSources, readBtwProviderExtensionSources, readBtwWorkspaceMode } from "../extensions/btw-extension-tools";
 
 const roots: string[] = [];
 const sessions: AgentSession[] = [];
@@ -107,6 +107,20 @@ describe("BTW extension config", () => {
     await write(join(options.agentDir, "btw.json"), '{"workspace":"ssh","extensions":123}');
     expect(await readBtwWorkspaceMode(options)).toBe("ssh");
     await expect(readBtwExtensionSources(options)).rejects.toThrow("extensions");
+  });
+
+  it("reads provider extensions independently of extension tools, with the same override rules", async () => {
+    const options = await fixture();
+    expect(await readBtwProviderExtensionSources(options)).toEqual([]);
+    await write(join(options.agentDir, "btw.json"), '{"providerExtensions":["npm:pi-cursor-sdk","./cursor.ts"],"extensions":123}');
+    expect(await readBtwProviderExtensionSources(options)).toEqual(["npm:pi-cursor-sdk", join(options.agentDir, "cursor.ts")]);
+    await expect(readBtwExtensionSources(options)).rejects.toThrow("extensions");
+    await write(join(options.cwd, ".pi", "btw.json"), '{"providerExtensions":[]}');
+    expect(await readBtwProviderExtensionSources(options)).toEqual([]);
+    expect(await readBtwProviderExtensionSources({ ...options, projectTrusted: false })).toEqual(["npm:pi-cursor-sdk", join(options.agentDir, "cursor.ts")]);
+    await write(join(options.agentDir, "btw.json"), '{"providerExtensions":"npm:pi-cursor-sdk"}');
+    await write(join(options.cwd, ".pi", "btw.json"), '{}');
+    await expect(readBtwProviderExtensionSources(options)).rejects.toThrow('"providerExtensions" must be an array');
   });
 
   it("rejects unsupported workspace values", async () => {
