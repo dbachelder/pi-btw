@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+- `/btw:copy` copies the last BTW answer to the clipboard, and `/btw:copy --all`
+  copies the whole hidden thread. `/btw:compact [instructions]` compacts the BTW
+  sub-session context while keeping the hidden thread, so the transcript and
+  handoff still work afterwards. Turns submitted during a compaction queue behind
+  it. Thanks @zghong! (#67, fixes #66)
+
 ### Fixed
 - `/btw` no longer fails on pi-claude-bridge models with `prompt-capture: no
   capture for this ... system prompt` (elidickinson/pi-claude-bridge#158). The
