@@ -2,14 +2,17 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.9.0] - 2026-12-03
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.8.0.
 
 ### Added
 - `providerExtensions` in `btw.json` loads a provider's extension into every BTW
   child session, so providers that serve only sessions where their extension is
   bound, such as pi-cursor-sdk, work in `/btw`, `/btw:ask`, and `/btw:summarize`.
   Their tools are discarded. Without the setting, the provider's ownership error
-  now says which setting to add. (fixes #70)
+  now says which setting to add. Thanks @marcosdsanchez for the detailed report!
+  (#71, fixes #70)
 - `/btw:copy` copies the last BTW answer to the clipboard, and `/btw:copy --all`
   copies the whole hidden thread. `/btw:compact [instructions]` compacts the BTW
   sub-session context while keeping the hidden thread, so the transcript and
