@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Registere
 import { visibleWidth } from "@earendil-works/pi-tui";
 import btwExtension, {
   describeFocusShortcuts,
+  explainProviderOwnershipError,
   isValidFocusShortcut,
   resolveBtwFocusShortcuts,
 } from "../extensions/btw";
@@ -20,6 +21,7 @@ const {
   modelRuntimeRecords,
   subSessionRecords,
   readBtwExtensionSourcesMock,
+  readBtwProviderExtensionSourcesMock,
   readBtwWorkspaceModeMock,
   loadBtwExtensionResourcesMock,
   createBtwSshWorkspaceMock,
@@ -56,6 +58,7 @@ const {
     getIsStreaming: () => boolean;
   }>,
   readBtwExtensionSourcesMock: vi.fn(),
+  readBtwProviderExtensionSourcesMock: vi.fn(),
   readBtwWorkspaceModeMock: vi.fn(),
   loadBtwExtensionResourcesMock: vi.fn(),
   createBtwSshWorkspaceMock: vi.fn(),
@@ -63,6 +66,7 @@ const {
 
 vi.mock("../extensions/btw-extension-tools", () => ({
   readBtwExtensionSources: readBtwExtensionSourcesMock,
+  readBtwProviderExtensionSources: readBtwProviderExtensionSourcesMock,
   readBtwWorkspaceMode: readBtwWorkspaceModeMock,
   loadBtwExtensionResources: loadBtwExtensionResourcesMock,
 }));
@@ -893,6 +897,15 @@ function createHarness(
   };
 }
 
+describe("explainProviderOwnershipError", () => {
+  it("names providerExtensions for session-bound provider failures only", () => {
+    const cursor = "Cursor provider runtime failed: Cursor provider ownership is unavailable: this call has no native session request receipt.";
+    expect(explainProviderOwnershipError(cursor)).toContain(cursor);
+    expect(explainProviderOwnershipError(cursor)).toContain('"providerExtensions"');
+    expect(explainProviderOwnershipError("429 rate limited")).toBe("429 rate limited");
+  });
+});
+
 describe("btw runtime behavior", () => {
   beforeEach(() => {
     copyToClipboardMock.mockReset().mockResolvedValue(undefined);
@@ -904,6 +917,7 @@ describe("btw runtime behavior", () => {
     modelRuntimeRecords.length = 0;
     subSessionRecords.length = 0;
     readBtwExtensionSourcesMock.mockReset().mockResolvedValue([]);
+    readBtwProviderExtensionSourcesMock.mockReset().mockResolvedValue([]);
     readBtwWorkspaceModeMock.mockReset().mockResolvedValue("local");
     loadBtwExtensionResourcesMock.mockReset();
     createBtwSshWorkspaceMock.mockReset();

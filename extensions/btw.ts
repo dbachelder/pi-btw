@@ -41,7 +41,7 @@ import {
   type TUI,
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { loadBtwExtensionResources, readBtwExtensionSources, readBtwWorkspaceMode } from "./btw-extension-tools";
+import { loadBtwExtensionResources, readBtwExtensionSources, readBtwProviderExtensionSources, readBtwWorkspaceMode } from "./btw-extension-tools";
 import { createBtwSshWorkspace, type BtwSshWorkspace } from "./btw-ssh-workspace";
 
 export const BTW_COMMANDS = [
@@ -394,6 +394,15 @@ async function createBtwModelRuntimeOptions(
   }
 
   return { modelRuntime };
+}
+
+// Providers such as pi-cursor-sdk serve only sessions where their own extension is bound.
+const PROVIDER_OWNERSHIP_ERROR = /native session request receipt|provider ownership is unavailable|provider binding is not active/i;
+
+export function explainProviderOwnershipError(message: string): string {
+  return PROVIDER_OWNERSHIP_ERROR.test(message)
+    ? `${message}\nBTW needs this model's provider extension loaded in its own session. Add it to "providerExtensions" in btw.json (for example {"providerExtensions": ["npm:pi-cursor-sdk"]}), then run /btw:clear.`
+    : message;
 }
 
 function hasResolvedAuthValues(values?: Record<string, string | null | undefined>): boolean {
@@ -1947,6 +1956,28 @@ export default function (pi: ExtensionAPI) {
     await disposeChildSession(current.session, current.hasExtensions, current.workspace);
   }
 
+  function parentExtensionPaths(): string[] {
+    return [
+      ...pi.getAllTools().map((tool) => tool.sourceInfo.path),
+      ...pi.getCommands().flatMap((command) => command.sourceInfo ? [command.sourceInfo.path] : []),
+    ];
+  }
+
+  /** Runs the child's extension lifecycle headlessly; startup errors stop child creation. */
+  async function bindChildExtensions(ctx: ExtensionCommandContext, session: AgentSession): Promise<void> {
+    const startupErrors: string[] = [];
+    let starting = true;
+    await session.bindExtensions({
+      onError: (error) => {
+        const message = `${error.extensionPath}: ${error.error}`;
+        if (starting) startupErrors.push(message);
+        else notify(ctx, `BTW extension error: ${message}`, "error");
+      },
+    });
+    starting = false;
+    if (startupErrors.length > 0) throw new Error(startupErrors.join("\n"));
+  }
+
   async function disposeChildSession(session: AgentSession, hasExtensions: boolean, workspace?: BtwSshWorkspace): Promise<void> {
     try {
       if (hasExtensions) {
@@ -2135,15 +2166,18 @@ export default function (pi: ExtensionAPI) {
       agentDir,
       projectTrusted: ctx.isProjectTrusted(),
     });
+    const providerSources = await readBtwProviderExtensionSources({
+      cwd: ctx.cwd,
+      agentDir,
+      projectTrusted: ctx.isProjectTrusted(),
+    });
     const modelRuntimeOptions = await createBtwModelRuntimeOptions(ctx, settings.model);
-    const extensionResources = sources.length > 0 ? await loadBtwExtensionResources({
+    const extensionResources = sources.length > 0 || providerSources.length > 0 ? await loadBtwExtensionResources({
       cwd: ctx.cwd,
       agentDir,
       sources,
-      parentExtensionPaths: [
-        ...pi.getAllTools().map((tool) => tool.sourceInfo.path),
-        ...pi.getCommands().flatMap((command) => command.sourceInfo ? [command.sourceInfo.path] : []),
-      ],
+      providerSources,
+      parentExtensionPaths: parentExtensionPaths(),
     }) : undefined;
     const sessionManager = SessionManager.inMemory(ctx.cwd);
     const { messages: seedMessages, sideThreadStartIndex } = buildBtwSeedState(ctx, pendingThread, mode, settings.model);
@@ -2170,9 +2204,9 @@ export default function (pi: ExtensionAPI) {
       ...modelRuntimeOptions,
       thinkingLevel: settings.thinkingLevel,
       ...(workspace ? { customTools: workspace.tools } : {}),
-      // Extension sessions need a live registry for tools registered at startup
-      // or later. Read-only sessions keep the structural built-in allowlist.
-      ...(extensionResources ? { noTools: "builtin" as const } : { tools: [...builtinTools] }),
+      // Extension tool sessions need a live registry for tools registered at startup
+      // or later. Read-only and provider-only sessions keep the structural built-in allowlist.
+      ...(sources.length > 0 ? { noTools: "builtin" as const } : { tools: [...builtinTools] }),
       resourceLoader: createBtwResourceLoader(
         ctx, parentSystemPrompt(ctx), () => childSession?.getActiveToolNames() ?? builtinTools, [BTW_SYSTEM_PROMPT], extensionResources, workspace?.label,
       ),
@@ -2206,17 +2240,7 @@ export default function (pi: ExtensionAPI) {
           return [...extensionNames];
         };
         session.setActiveToolsByName([...builtinTools, ...collectToolNames()]);
-        const startupErrors: string[] = [];
-        let starting = true;
-        await session.bindExtensions({
-          onError: (error) => {
-            const message = `${error.extensionPath}: ${error.error}`;
-            if (starting) startupErrors.push(message);
-            else notify(ctx, `BTW extension error: ${message}`, "error");
-          },
-        });
-        starting = false;
-        if (startupErrors.length > 0) throw new Error(startupErrors.join("\n"));
+        await bindChildExtensions(ctx, session);
         collectToolNames();
       } catch (error) {
         try {
@@ -2951,7 +2975,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if (response.stopReason === "error") {
-        throw new Error(response.errorMessage || "BTW request failed.");
+        throw new Error(explainProviderOwnershipError(response.errorMessage || "BTW request failed."));
       }
 
       const completedTurnId = transcriptState.lastTurnId ?? transcriptState.currentTurnId;
@@ -3054,6 +3078,20 @@ export default function (pi: ExtensionAPI) {
     }
 
     const modelRuntimeOptions = await createBtwModelRuntimeOptions(ctx, model);
+    const agentDir = getAgentDir();
+    const providerSources = await readBtwProviderExtensionSources({
+      cwd: ctx.cwd,
+      agentDir,
+      projectTrusted: ctx.isProjectTrusted(),
+    });
+    // Summaries stay tool-free: provider extensions contribute only their model provider.
+    const providerResources = providerSources.length > 0 ? await loadBtwExtensionResources({
+      cwd: ctx.cwd,
+      agentDir,
+      sources: [],
+      providerSources,
+      parentExtensionPaths: parentExtensionPaths(),
+    }) : undefined;
 
     const sessionOptions: CreateAgentSessionOptions = {
       sessionManager: SessionManager.inMemory(),
@@ -3061,11 +3099,17 @@ export default function (pi: ExtensionAPI) {
       ...modelRuntimeOptions,
       thinkingLevel: "off",
       tools: [],
-      resourceLoader: createBtwResourceLoader(ctx, parentSystemPrompt(ctx), [], [BTW_SUMMARIZE_SYSTEM_PROMPT]),
+      resourceLoader: createBtwResourceLoader(ctx, parentSystemPrompt(ctx), [], [BTW_SUMMARIZE_SYSTEM_PROMPT], providerResources),
     };
-    const { session } = await createAgentSession(sessionOptions);
+    const { session, extensionsResult } = await createAgentSession(sessionOptions);
 
     try {
+      if (providerResources) {
+        if (extensionsResult.errors.length > 0) {
+          throw new Error(extensionsResult.errors.map((error) => `${error.path}: ${error.error}`).join("\n"));
+        }
+        await bindChildExtensions(ctx, session);
+      }
       await session.prompt(formatThread(thread), { source: "extension" });
 
       const response = getLastAssistantMessage(session);
@@ -3073,7 +3117,7 @@ export default function (pi: ExtensionAPI) {
         throw new Error("BTW summarize finished without a response.");
       }
       if (response.stopReason === "error") {
-        throw new Error(response.errorMessage || "Failed to summarize BTW thread.");
+        throw new Error(explainProviderOwnershipError(response.errorMessage || "Failed to summarize BTW thread."));
       }
       if (response.stopReason === "aborted") {
         throw new Error("BTW summarize aborted.");
@@ -3086,7 +3130,7 @@ export default function (pi: ExtensionAPI) {
       } catch {
         // Ignore abort errors during summarize session shutdown.
       }
-      session.dispose();
+      await disposeChildSession(session, !!providerResources);
     }
   }
 

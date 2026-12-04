@@ -247,6 +247,34 @@ It reads only the workspace selection and retains its read-only tool set. `/btw:
 configuration is machine/project configuration, not persisted in hidden
 conversation-history entries.
 
+### Provider extensions
+
+Some providers serve only sessions where their own extension is loaded and
+bound. [pi-cursor-sdk](https://github.com/fitchmultz/pi-cursor-sdk) is one:
+without it, a Cursor model that works in the main session fails in BTW with
+`no native session request receipt`. List those packages under
+`providerExtensions`:
+
+```json
+{
+  "providerExtensions": ["npm:pi-cursor-sdk"]
+}
+```
+
+BTW installs and loads each provider extension in every child session,
+including `/btw:ask` and `/btw:summarize`, so the child gets its own provider
+registration. Provider extensions contribute their model provider and lifecycle
+only: tools they register are discarded, so every mode keeps its usual Pi tool
+set. The list follows the same rules as `extensions`: a trusted project's list
+replaces the global one, sources use the same formats, and a local source the
+parent already loaded is rejected. Run `/btw:clear` to apply changes to an
+existing thread.
+
+Pi's tool list does not limit what a provider runs itself. Cursor runs its own
+native tools even when Pi offers none, so `/btw:ask` and `/btw:summarize` are
+read-only and tool-free only for Pi tools. See pi-cursor-sdk's
+`PI_CURSOR_NATIVE_TOOLS` setting to restrict Cursor.
+
 ### SSH workspaces
 
 BTW uses local tools by default, even when the parent uses an SSH workspace.
