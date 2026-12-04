@@ -18,14 +18,15 @@ All notable changes to this project are documented here.
   including sections extensions add each turn. BTW previously dropped those
   sections on every provider. The child prompt states the working directory
   twice again: stripping the parent's copy (#63) broke the bridge's match.
+  Thanks @redreceipt! (#65)
 - The focused BTW composer preserves Pi’s cursor-position marker, so IME
   candidate windows follow the side input instead of the main transcript.
   Background redraws keep the terminal cursor at the composer, and framed
-  and full-width layouts retain their alignment.
+  and full-width layouts retain their alignment. Thanks @chengweiv5! (#69)
 - Mouse-wheel input over the BTW overlay now scrolls its own transcript in Pi
   fullscreen mode instead of the main session underneath it. Scroll boundaries
   do not leak wheel input, and scrolling does not steal keyboard focus. Legacy
-  raw mouse input and keyboard scrolling remain supported.
+  raw mouse input and keyboard scrolling remain supported. (#69)
 
 ## [0.8.1] - 2026-11-03
 
