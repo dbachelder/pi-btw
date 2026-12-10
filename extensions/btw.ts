@@ -1108,6 +1108,35 @@ function buildOverlayTranscript(
     }
   };
 
+  // Results are appended in completion order, so parallel calls finish out of order (#73).
+  // Render each result under its own call, matched by toolCallId, not where it was appended.
+  const callIds = new Set<string>();
+  const resultsByCallId = new Map<string, Extract<BtwTranscriptEntry, { type: "tool-result" }>>();
+  const endedTurnIds = new Set<number>();
+  for (const entry of entries) {
+    if (entry.type === "tool-call") {
+      callIds.add(entry.toolCallId);
+    } else if (entry.type === "tool-result") {
+      resultsByCallId.set(entry.toolCallId, entry);
+    } else if (entry.type === "turn-boundary" && entry.phase === "end") {
+      endedTurnIds.add(entry.turnId);
+    }
+  }
+
+  const pushToolResult = (entry: Extract<BtwTranscriptEntry, { type: "tool-result" }>) => {
+    const resultHeaderLabel = entry.isError
+      ? theme.fg("error", "↳ error")
+      : entry.streaming
+        ? theme.fg("warning", "↳ streaming result")
+        : theme.fg("dim", "↳ result");
+    const truncationLabel = entry.truncated ? theme.fg("dim", " (truncated)") : "";
+    pushStackedBlock(`${resultHeaderLabel}${truncationLabel}`, entry.content, {
+      blankBefore: false,
+      indent: resultIndent,
+      style: (line) => (entry.isError ? theme.fg("error", line) : theme.fg("dim", line)),
+    });
+  };
+
   for (const entry of entries) {
     if (entry.type === "turn-boundary") {
       if (entry.phase === "start" && lines.length > 0) {
@@ -1142,21 +1171,20 @@ function buildOverlayTranscript(
       const toolLabel = theme.fg("warning", theme.bold(entry.toolName));
       const argsLabel = entry.args ? theme.fg("dim", ` · ${entry.args}`) : "";
       pushInlineBlock(toolBadge, `${toolLabel}${argsLabel}`);
+      const result = resultsByCallId.get(entry.toolCallId);
+      if (result) {
+        pushToolResult(result);
+      } else if (!endedTurnIds.has(entry.turnId)) {
+        lines.push(theme.fg("warning", "↳ running…"));
+      }
       continue;
     }
 
     if (entry.type === "tool-result") {
-      const resultHeaderLabel = entry.isError
-        ? theme.fg("error", "↳ error")
-        : entry.streaming
-          ? theme.fg("warning", "↳ streaming result")
-          : theme.fg("dim", "↳ result");
-      const truncationLabel = entry.truncated ? theme.fg("dim", " (truncated)") : "";
-      pushStackedBlock(`${resultHeaderLabel}${truncationLabel}`, entry.content, {
-        blankBefore: false,
-        indent: resultIndent,
-        style: (line) => (entry.isError ? theme.fg("error", line) : theme.fg("dim", line)),
-      });
+      // Already rendered under its call; only a result with no call entry renders here.
+      if (!callIds.has(entry.toolCallId)) {
+        pushToolResult(entry);
+      }
       continue;
     }
 
