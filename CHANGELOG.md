@@ -2,13 +2,16 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.9.1] - 2026-12-10
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.9.0.
 
 ### Fixed
 - When the BTW model runs tools in parallel, the overlay transcript now shows each
   result under the call that produced it, and a call that is still running shows
   `↳ running…` in its own block. Before, results were listed in the order they
-  finished, so each one landed under the last call. (fixes #73)
+  finished, so each one landed under the last call. Thanks @zghong for the
+  detailed report! (#74, fixes #73)
 
 ## [0.9.0] - 2026-12-03
 
