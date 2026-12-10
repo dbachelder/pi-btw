@@ -120,8 +120,8 @@ type StreamContext = {
 type PromptStreamEvent =
   | { type: "thinking_delta"; delta: string }
   | { type: "text_delta"; delta: string }
-  | { type: "tool_execution_start"; toolName: string; args?: unknown }
-  | { type: "tool_execution_end"; toolName: string; result?: unknown; isError?: boolean }
+  | { type: "tool_execution_start"; toolName: string; args?: unknown; toolCallId?: string }
+  | { type: "tool_execution_end"; toolName: string; result?: unknown; isError?: boolean; toolCallId?: string }
   | { type: "done"; message: ReturnType<typeof makeAssistantMessage> }
   | { type: "error"; error: ReturnType<typeof makeAssistantMessage> };
 
@@ -474,7 +474,12 @@ function createMockAgentSession(options: any) {
         }
 
         if (event.type === "tool_execution_start") {
-          emit({ type: "tool_execution_start", toolCallId: `call-${record.promptCalls.length}`, toolName: event.toolName, args: event.args ?? {} });
+          emit({
+            type: "tool_execution_start",
+            toolCallId: event.toolCallId ?? `call-${record.promptCalls.length}`,
+            toolName: event.toolName,
+            args: event.args ?? {},
+          });
           continue;
         }
 
@@ -482,7 +487,7 @@ function createMockAgentSession(options: any) {
           toolResults.push({ toolName: event.toolName, result: event.result, isError: event.isError ?? false });
           emit({
             type: "tool_execution_end",
-            toolCallId: `call-${record.promptCalls.length}`,
+            toolCallId: event.toolCallId ?? `call-${record.promptCalls.length}`,
             toolName: event.toolName,
             result: event.result,
             isError: event.isError ?? false,
@@ -2040,6 +2045,7 @@ describe("btw runtime behavior", () => {
 
     const overlay = harness.latestOverlayComponent();
     expect(overlay.statusText.text).toContain("running tool: read");
+    expect(transcriptText(overlay)).toContain("↳ running…");
 
     const firstRecord = subSessionRecords[0];
     expect(firstRecord).toBeDefined();
@@ -2064,6 +2070,8 @@ describe("btw runtime behavior", () => {
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
     expect(transcriptText(overlay)).toContain("first question");
     expect(transcriptText(overlay)).toContain("read");
+    // The aborted turn has ended, so its result-less tool call no longer shows as running.
+    expect(transcriptText(overlay)).not.toContain("↳ running");
 
     // The same side session remains usable for a successful follow-up.
     overlay.input.onSubmit?.("follow-up after abort");
@@ -2569,6 +2577,67 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("Second answer");
     expect(transcript.indexOf("↳ result")).toBeGreaterThan(transcript.indexOf("<bold>read</bold>"));
     expect(transcript.indexOf("second question")).toBeGreaterThan(transcript.indexOf("────────────────"));
+  });
+
+  it("renders each parallel tool result under its own call, with a running call pending in place (#73)", async () => {
+    const harness = createHarness();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-bash", toolName: "bash", args: { command: "sleep 2 && echo SLOW" } };
+      yield { type: "tool_execution_start" as const, toolCallId: "call-read", toolName: "read", args: { path: "SKILL.md" } };
+      yield {
+        type: "tool_execution_end" as const,
+        toolCallId: "call-read",
+        toolName: "read",
+        result: { content: [{ type: "text", text: "name: pi-btw" }] },
+      };
+      await blocked;
+      yield {
+        type: "tool_execution_end" as const,
+        toolCallId: "call-bash",
+        toolName: "bash",
+        result: { content: [{ type: "text", text: "SLOW" }] },
+      };
+      yield { type: "done" as const, message: makeAssistantMessage("Both done.") };
+    });
+
+    await harness.runSessionStart();
+    const pendingCommand = harness.command("btw", "run both tools");
+    await flushAsyncWork();
+    const overlay = harness.latestOverlayComponent();
+
+    // read has finished but bash is still running: bash shows as pending in its own block.
+    let lines = transcriptText(overlay).split("\n");
+    const bashHeader = lines.findIndex((line) => line.includes("bash") && line.includes("sleep 2 && echo SLOW"));
+    const readHeader = lines.findIndex((line) => line.includes("read") && line.includes("SKILL.md"));
+    expect(bashHeader).toBeGreaterThanOrEqual(0);
+    expect(readHeader).toBeGreaterThan(bashHeader);
+    expect(lines[bashHeader + 1]).toContain("↳ running");
+    expect(lines[readHeader + 1]).toContain("↳ result");
+    expect(lines[readHeader + 2]).toContain("name: pi-btw");
+
+    release();
+    await pendingCommand;
+    await settleBtwTurn();
+
+    lines = transcriptText(overlay).split("\n");
+    const finalBashHeader = lines.findIndex((line) => line.includes("bash") && line.includes("sleep 2 && echo SLOW"));
+    const finalReadHeader = lines.findIndex((line) => line.includes("read") && line.includes("SKILL.md"));
+    expect(lines.slice(finalBashHeader + 1, finalBashHeader + 3)).toEqual([
+      expect.stringContaining("↳ result"),
+      expect.stringContaining("SLOW"),
+    ]);
+    expect(lines.slice(finalReadHeader + 1, finalReadHeader + 3)).toEqual([
+      expect.stringContaining("↳ result"),
+      expect.stringContaining("name: pi-btw"),
+    ]);
+    expect(finalReadHeader).toBeGreaterThan(finalBashHeader + 2);
+    expect(lines.filter((line) => line.includes("↳ result"))).toHaveLength(2);
+    expect(lines.some((line) => line.includes("↳ running"))).toBe(false);
   });
 
   it("transcript inspection exposes streaming and failure state", async () => {
