@@ -2,6 +2,10 @@ import {
   buildSessionContext,
   copyToClipboard,
   createAgentSession,
+  DEFAULT_MAX_BYTES,
+  DEFAULT_MAX_LINES,
+  formatSize,
+  truncateHead,
   createExtensionRuntime,
   getAgentDir,
   getMarkdownTheme,
@@ -791,7 +795,7 @@ function upsertTranscriptTextEntry(
   appendTranscriptEntry(state, { type, turnId, text, streaming } as Omit<Extract<BtwTranscriptEntry, { type: "thinking" | "assistant-text" }>, "id">);
 }
 
-function summarizeToolResult(value: unknown, maxLength = 400): { content: string; truncated: boolean } {
+function capToolResult(value: unknown): { content: string; truncated: boolean } {
   let content = "";
 
   if (value && typeof value === "object") {
@@ -834,11 +838,49 @@ function summarizeToolResult(value: unknown, maxLength = 400): { content: string
     content = "(no tool output)";
   }
 
-  const truncated = content.length > maxLength;
-  return {
-    content: truncated ? `${content.slice(0, maxLength - 3)}...` : content,
-    truncated,
-  };
+  // Built-in tools (read, bash) cap their own output and append a note with the path
+  // to the full output; extension and MCP results arrive uncapped. Peel the note first
+  // so capping here cannot cut it off.
+  const { body, note } = splitMainSessionCapNote(content);
+  const cap = truncateHead(body, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES });
+  if (!cap.truncated) {
+    return { content, truncated: false };
+  }
+  // Worded like the main session's note, unlike the fold marker: this text is gone.
+  // A first line over the byte cap makes `truncateHead` return nothing; keep a prefix.
+  const kept = cap.firstLineExceedsLimit ? headByBytes(body, DEFAULT_MAX_BYTES) : cap.content;
+  const shownBytes = cap.firstLineExceedsLimit ? Buffer.byteLength(kept, "utf-8") : cap.outputBytes;
+  const ownNote = cap.truncatedBy === "lines"
+    ? `[Showing lines 1-${cap.outputLines} of ${cap.totalLines}]`
+    : `[Showing ${formatSize(shownBytes)} of ${formatSize(cap.totalBytes)}]`;
+  return { content: note ? `${kept}\n${ownNote}\n${note}` : `${kept}\n${ownNote}`, truncated: true };
+}
+
+/** The longest prefix of `text` that fits `maxBytes` in UTF-8, cut outside an escape sequence. */
+function headByBytes(text: string, maxBytes: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const size = Buffer.byteLength(char, "utf-8");
+    if (bytes + size > maxBytes) {
+      break;
+    }
+    bytes += size;
+    end += char.length;
+  }
+  return text.slice(0, end).replace(/\x1b(\[[0-9;?]*)?$/u, "");
+}
+
+/** The note built-in tools append to output they truncated, plus any status line after it. */
+const MAIN_SESSION_CAP_NOTE = /\n+\[(?:Showing|Truncated:)[^\n]*\]\n*[^\n]*\n*$/u;
+
+/** Splits off that note so capping the body cannot cut it off. */
+function splitMainSessionCapNote(content: string): { body: string; note: string } {
+  const match = MAIN_SESSION_CAP_NOTE.exec(content)?.[0];
+  if (!match) {
+    return { body: content, note: "" };
+  }
+  return { body: content.slice(0, -match.length), note: match.replace(/^\n+|\n+$/gu, "") };
 }
 
 function ensureToolCallEntry(
@@ -969,7 +1011,7 @@ function applyTranscriptEvent(state: BtwTranscriptState, event: AgentSessionEven
     }
     case "tool_execution_update": {
       const turnId = state.toolCalls.get(event.toolCallId)?.turnId ?? ensureTranscriptTurn(state);
-      const result = summarizeToolResult(event.partialResult);
+      const result = capToolResult(event.partialResult);
       upsertToolResultEntry(
         state,
         turnId,
@@ -984,7 +1026,7 @@ function applyTranscriptEvent(state: BtwTranscriptState, event: AgentSessionEven
     }
     case "tool_execution_end": {
       const turnId = state.toolCalls.get(event.toolCallId)?.turnId ?? ensureTranscriptTurn(state);
-      const result = summarizeToolResult(event.result);
+      const result = capToolResult(event.result);
       upsertToolResultEntry(
         state,
         turnId,
@@ -1117,8 +1159,6 @@ class BtwCollapseState {
    */
   toggleDefault(): void {
     const next = !this.default;
-    // The base default is memoized for the `default` getter; reuse that memo instead of
-    // re-reading settings here (a deep-copying `getSettings()` for the thinking state).
     const base = this.baseDefaultCache ??= this.baseDefault();
     this.defaultOverride = next === base ? null : next;
     this.overrides.clear();
@@ -1255,25 +1295,20 @@ function buildOverlayTranscript(entries: BtwTranscript, options: BtwTranscriptOp
     const argsLabel = args ? theme.fg("dim", ` · ${args}`) : "";
     pushBlankLine();
     pushRow(`${toolBadge} ${toolLabel}${argsLabel}`, ref);
-
+    // Still writing, or a call whose turn has not ended.
+    if (result?.streaming ?? running) {
+      pushRow(theme.fg("warning", "↳ running…"), ref);
+    }
     if (!result) {
-      if (running) {
-        pushRow(theme.fg("warning", "↳ running…"), ref);
-      }
       return;
     }
 
-    // The result header keeps the label the base overlay painted, so folding adds a
-    // preview cut without replacing anything the user already read. Streaming is
-    // the same header rather than a badge-row cursor; the badge row carries only
-    // the call itself.
-    const resultHeaderLabel = result.isError
-      ? theme.fg("error", "↳ error")
-      : result.streaming
-        ? theme.fg("warning", "↳ streaming result")
-        : theme.fg("dim", "↳ result");
-    const truncationLabel = result.truncated ? theme.fg("dim", " (truncated)") : "";
-    pushRow(`${resultHeaderLabel}${truncationLabel}`, ref);
+    // No header row unless the body needs a word: a failure, a capped result, or both.
+    const colour = result.isError ? "error" : result.streaming ? "warning" : "dim";
+    const words = [result.isError && "error", result.truncated && "truncated"].filter(Boolean).join(" · ");
+    if (words) {
+      pushRow(theme.fg(colour, `↳ ${words}`), ref);
+    }
 
     // Rows are wrapped to contentWidth and then indented, so every continuation
     // row keeps the indent: the preview cut lands on a wrapped row (one long line
@@ -1282,7 +1317,7 @@ function buildOverlayTranscript(entries: BtwTranscript, options: BtwTranscriptOp
     const view = expanded
       ? wrapExpandedRows(wrapCache, result.id, result.content, contentWidth)
       : wrapRows(result.content, contentWidth, BTW_TOOL_PREVIEW_LINES);
-    const paintRow = (row: string) => `${blockIndent}${result.isError ? theme.fg("error", row) : theme.fg("dim", row)}`;
+    const paintRow = (row: string) => `${blockIndent}${theme.fg(colour, row)}`;
 
     for (const row of view.rows) {
       pushRow(paintRow(row), ref);

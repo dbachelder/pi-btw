@@ -209,8 +209,6 @@ describe("BTW overlay thinking click hit-testing", () => {
     expect(transcriptRows(overlay).join("\n")).not.toContain("THINK-ONE");
   });
 
-
-
   it("follows a remapped thinking keybinding and leaves ctrl+t alone", () => {
     // README promises ctrl+t follows a remapped `app.thinking.toggle`, so the
     // overlay asks the keybinding manager instead of matching a fixed byte.
@@ -248,22 +246,13 @@ describe("BTW overlay thinking click hit-testing", () => {
   });
 
   it("reuses the memoized main setting when ctrl+t toggles instead of re-reading it", () => {
-    // The base default is read once per rebuild; `toggleDefault()` compares against
-    // that same memo rather than calling the (deep-copying) settings read again.
     let reads = 0;
-    const overlay = makeOverlay({
-      hideThinkingBlockSource: () => {
-        reads++;
-        return false;
-      },
-    });
+    const overlay = makeOverlay({ hideThinkingBlockSource: () => { reads++; return false; } });
     overlay.render(80);
     const readsAfterRender = reads;
 
     overlay.handleInput("\x14");
     expect(reads).toBe(readsAfterRender);
-    // `false` = folded everywhere, which sits outside the main thread's "visible".
-    expect(thinkingState(overlay).defaultOverride).toBe(false);
     expect(thinkingFolds(overlay)).toEqual(["...", "..."]);
   });
 

@@ -12,6 +12,9 @@ All notable changes to this project are documented here.
 - Tool results fold the same way. `ctrl+o` toggles every tool, and a click folds one
   tool once its result has arrived. A folded result shows a 5-row preview ending in
   `... (ctrl+o to expand)`.
+- An expanded tool result is capped like the main session at 2000 lines or 50KB,
+  whichever hits first. A result now carries a header row only where it has something
+  to say: `↳ error`, `↳ truncated`, or `↳ running…` while the call is still working.
 
 ## [0.9.1] - 2026-12-10
 

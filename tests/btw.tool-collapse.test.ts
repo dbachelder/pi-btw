@@ -74,36 +74,37 @@ function toolBadgeRowText(overlay: BtwOverlayComponent, width = 80): string {
   return row!.replace(/^│/, "").replace(/│$/, "").trimEnd();
 }
 
-/** The painted result header of the first tool block: `↳ result`, `↳ error`, … */
+/**
+ * The labelled header row above a tool block's output, when it has one: `↳ error`,
+ * `↳ truncated`, `↳ running…`, or `↳ error · truncated`. A plain, complete result
+ * starts straight at its output. Reads the row after the badge, so the badge row
+ * must fit `width`.
+ */
 function toolResultHeader(overlay: BtwOverlayComponent, width = 80): string | undefined {
   const frame = overlay.render(width);
   const badge = frame.findIndex((line) => line.includes("Tool "));
   for (const line of frame.slice(badge + 1)) {
     const bare = line.replace(/^│/, "").replace(/│$/, "").trimEnd();
     if (bare.trim() === "") return undefined;
-    // The first row under a badge is its result header (`↳ result` / `↳ running…`).
-    return bare;
+    // `↳ error` / `↳ running…`; anything else is the output itself.
+    return bare.includes("↳") ? bare : undefined;
   }
   return undefined;
 }
 
 /**
- * Painted rows of a block below its badge line and result header, borders
- * stripped. Ends at the first blank row, which is what separates two blocks.
+ * Painted rows of a block below its badge line and any header, borders stripped.
+ * Ends at the first blank row, which is what separates two blocks.
  */
 function toolBlockRows(overlay: BtwOverlayComponent, width = 80): string[] {
   const frame = overlay.render(width);
   const badge = frame.findIndex((line) => line.includes("Tool "));
   const rows: string[] = [];
-  let sawHeader = false;
   for (const line of frame.slice(badge + 1)) {
     const bare = line.replace(/^│/, "").replace(/│$/, "").trimEnd();
     if (bare.trim() === "") break;
-    // The first row is the `↳ result` header; it is not part of the preview budget.
-    if (!sawHeader) {
-      sawHeader = true;
-      continue;
-    }
+    // A header row is not part of the preview budget.
+    if (bare.includes("↳")) continue;
     rows.push(bare);
   }
   return rows;
@@ -146,7 +147,7 @@ describe("BTW overlay tool result collapse", () => {
     // The block is exactly the preview rows plus the hint row between them; the
     // result header above them is not part of the preview budget.
     const blockRows = frame
-      .slice(badgeRow + 2, hintRow) // badge row, then the result header
+      .slice(badgeRow + 1, hintRow) // a plain result has no header row
       .map((line) => line.replace(/^│/, "").replace(/│$/, "").trimEnd())
       .filter((line) => line.trim() !== "");
     expect(blockRows).toHaveLength(preview.length);
@@ -349,22 +350,50 @@ describe("BTW overlay tool result collapse", () => {
     expect(rows).toContain("    ... (ctrl+o to expand)");
   });
 
-  it("paints a streaming result header and a streaming thinking cursor", () => {
+  it("paints a streaming result in the warning colour and keeps the thinking cursor", () => {
+    // Mark only the colour under test: marking every colour would make the literal
+    // `<fg:…>` stand-ins count as visible width and wrap every row.
+    const marked = {
+      fg: (name: string, text: string) => (name === "warning" ? `<fg:warning>${text}</fg:warning>` : text),
+      bg: (_name: string, text: string) => text,
+      italic: (text: string) => text,
+      bold: (text: string) => text,
+    } as ExtensionContext["ui"]["theme"];
     const overlay = makeOverlay({
+      theme: marked,
       entries: [
-        { id: 1, turnId: 1, type: "tool-call", toolCallId: "call-1", toolName: "read_file", args: "package.json" },
-        { id: 2, turnId: 1, type: "tool-result", toolCallId: "call-1", toolName: "read_file", content: SEVEN_LINES, isError: false, streaming: true },
-        { id: 3, turnId: 1, type: "thinking", text: "THINK-ONE", streaming: true },
+        { id: 1, turnId: 2, type: "tool-call", toolCallId: "call-1", toolName: "read_file", args: "package.json" },
+        { id: 2, turnId: 2, type: "tool-result", toolCallId: "call-1", toolName: "read_file", content: "S1\nS2", isError: false, streaming: true },
+        // Last, so the bottom-anchored viewport keeps the folding thinking badge in sight.
+        { id: 3, turnId: 2, type: "thinking", text: "THINK-ONE", streaming: true },
       ],
     });
 
-    // Both blocks are folded here - the result by the collapse default, thinking by
-    // the main thread's setting. The tool result says it is live in its own header;
-    // the thinking badge keeps the cursor, since it has no `↳` header of its own.
-    expect(toolResultHeader(overlay)).toBe("↳ streaming result");
-    const rows = transcriptRows(overlay);
-    const thinkingRow = rows.find((row) => row.includes("Thinking"));
-    expect(thinkingRow?.includes("...") && thinkingRow?.includes("▍")).toBe(true);
+    // A streaming result carries `↳ running…` above its output, both in the warning
+    // colour; the thinking badge keeps the cursor. The marked badge wraps at width
+    // 80, so the header is asserted on the window, not through toolResultHeader().
+    const text = transcriptText(overlay);
+    expect(text).toContain("<fg:warning>↳ running…</fg:warning>");
+    expect(text).toContain("<fg:warning>S1</fg:warning>");
+    // The badge is colour-marked too, so its fold mark and cursor are separate runs.
+    expect(text).toContain("Thinking");
+    expect(text).toContain("...");
+    expect(text).toContain("<fg:warning>▍</fg:warning>");
+  });
+
+  it("labels a capped result on the header row, merged with a failure when both apply", () => {
+    const marked = {
+      fg: (name: string, text: string) => (name === "dim" || name === "error" ? `<fg:${name}>${text}</fg:${name}>` : text),
+      bg: (_name: string, text: string) => text,
+      italic: (text: string) => text,
+      bold: (text: string) => text,
+    } as ExtensionContext["ui"]["theme"];
+    const [user, call, result] = singleToolThread();
+    const header = (state: Record<string, unknown>) =>
+      toolResultHeader(toolOverlay({ theme: marked, entries: [user, call, { ...result, ...state }] }));
+
+    expect(header({ truncated: true })).toBe("<fg:dim>↳ truncated</fg:dim>");
+    expect(header({ isError: true, truncated: true })).toBe("<fg:error>↳ error · truncated</fg:error>");
   });
 
   it("names the remapped fold key in the cut marker", () => {
