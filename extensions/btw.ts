@@ -1052,12 +1052,17 @@ function buildOverlayTranscript(
   theme: ExtensionContext["ui"]["theme"],
   markdownTheme: MarkdownTheme,
   contentWidth: number,
-): string[] {
+  isThinkingVisible: (entryId: number) => boolean,
+): { lines: string[]; thinkingRows: Map<number, number> } {
   if (entries.length === 0) {
-    return [theme.fg("dim", "No BTW thread yet. Ask a side question to start one.")];
+    return {
+      lines: [theme.fg("dim", "No BTW thread yet. Ask a side question to start one.")],
+      thinkingRows: new Map<number, number>(),
+    };
   }
 
   const lines: string[] = [];
+  const thinkingRows = new Map<number, number>();
   const userBadge = buildTranscriptBadge(theme, "You", "userMessageBg", "accent");
   const thinkingBadge = buildTranscriptBadge(theme, "Thinking", "toolPendingBg", "warning");
   const toolBadge = buildTranscriptBadge(theme, "Tool", "toolPendingBg", "warning");
@@ -1070,6 +1075,15 @@ function buildOverlayTranscript(
     if (lines.length > 0 && lines[lines.length - 1] !== "") {
       lines.push("");
     }
+  };
+
+  // A thinking block is one click target, like the region Pi wraps a thinking run
+  // in, so every row it paints is registered: the body toggles as readily as the
+  // two-character badge. Rows between blocks stay out of the map, which keeps a
+  // click in the gap from folding whichever block sits nearest to it.
+  const pushThinkingRow = (line: string, entryId: number): void => {
+    lines.push(line);
+    thinkingRows.set(lines.length - 1, entryId);
   };
 
   const pushInlineBlock = (
@@ -1152,17 +1166,23 @@ function buildOverlayTranscript(
     }
 
     if (entry.type === "thinking") {
-      const thinkingHeader = entry.streaming ? `${thinkingBadge} ${theme.fg("warning", "▍")}` : thinkingBadge;
-      const markdownLines = new Markdown(entry.text, 0, 0, markdownTheme, {
-        color: (text: string) => theme.fg("warning", text),
-        italic: true,
-      })
-        .render(Math.max(1, contentWidth))
-        .map((line) => line.replace(/\s+$/u, ""));
+      const visible = isThinkingVisible(entry.id);
+      const streamingCursor = entry.streaming ? ` ${theme.fg("warning", "▍")}` : "";
+      // Same mark the main session puts on a hidden thinking run: one `...` after the
+      // badge instead of an arrow, so a fold reads the same in both places.
+      const foldMark = visible ? "" : ` ${theme.fg("dim", "...")}`;
       pushBlankLine();
-      lines.push(thinkingHeader);
-      for (const line of markdownLines) {
-        lines.push(line ? `${blockIndent}${line}` : "");
+      pushThinkingRow(`${thinkingBadge}${foldMark}${streamingCursor}`, entry.id);
+      if (visible) {
+        const markdownLines = new Markdown(entry.text, 0, 0, markdownTheme, {
+          color: (text: string) => theme.fg("warning", text),
+          italic: true,
+        })
+          .render(Math.max(1, contentWidth))
+          .map((line) => line.replace(/\s+$/u, ""));
+        for (const line of markdownLines) {
+          pushThinkingRow(line ? `${blockIndent}${line}` : "", entry.id);
+        }
       }
       continue;
     }
@@ -1201,7 +1221,7 @@ function buildOverlayTranscript(
     }
   }
 
-  return lines;
+  return { lines, thinkingRows };
 }
 
 function getLastAssistantMessage(session: AgentSession): AssistantMessage | null {
@@ -1369,6 +1389,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
   private readonly getMode: () => BtwThreadMode;
   private readonly getWidthMode: () => BtwOverlayWidthMode;
   private readonly getWorkspaceLabel: () => string;
+  private readonly getHideThinkingBlock: () => boolean;
   private readonly onSubmitCallback: (value: string) => void;
   private readonly onDismissCallback: () => void;
   private readonly onUnfocusCallback: () => void;
@@ -1381,6 +1402,17 @@ export class BtwOverlayComponent extends Container implements Focusable {
   private transcriptScrollOffset = 0;
   private transcriptViewportHeight = 8;
   private contentWidth = 66;
+  private thinkingVisibilityOverrides = new Map<number, boolean>();
+  // null = follow the main thread's global toggle; overlay-scoped, not persisted.
+  private thinkingHiddenOverride: boolean | null = null;
+  // transcriptLines row -> thinking entry id (rebuilt with transcriptLines). Every
+  // row a thinking block paints is in here, not just its badge.
+  private clickableThinkingRows = new Map<number, number>();
+  // Frame row -> thinking entry id, snapshotted with each rendered frame, so a
+  // click toggles the block the user actually sees even if a refresh() or a
+  // scroll already changed what the next frame will show.
+  private renderedThinkingRows = new Map<number, number>();
+  private lastTranscriptRef: BtwTranscript | null = null;
   private followTranscript = true;
   private _focused = false;
   private modeTextValue = "";
@@ -1395,6 +1427,10 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
   get focused(): boolean {
     return this._focused;
+  }
+
+  private get effectiveThinkingHidden(): boolean {
+    return this.thinkingHiddenOverride ?? this.getHideThinkingBlock();
   }
 
   set focused(value: boolean) {
@@ -1415,6 +1451,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
     onUnfocus: () => void,
     onToggleWidth: () => void,
     getWorkspaceLabel: () => string = () => "local",
+    getHideThinkingBlock: () => boolean = () => false,
   ) {
     super();
     this.tui = tui;
@@ -1429,6 +1466,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.getMode = getMode;
     this.getWidthMode = getWidthMode;
     this.getWorkspaceLabel = getWorkspaceLabel;
+    this.getHideThinkingBlock = getHideThinkingBlock;
     this.onSubmitCallback = onSubmit;
     this.onDismissCallback = onDismiss;
     this.onUnfocusCallback = onUnfocus;
@@ -1553,16 +1591,21 @@ export class BtwOverlayComponent extends Container implements Focusable {
     return this.theme.fg("border", `${left}${"─".repeat(innerWidth)}${right}`);
   }
 
-  private wrapTranscript(innerWidth: number): string[] {
-    const wrapped: string[] = [];
-    for (const line of this.transcriptLines) {
-      if (!line) {
-        wrapped.push("");
-        continue;
+  /** Wraps transcript lines for the frame and maps each wrapped row back to its entry. */
+  private wrapTranscript(innerWidth: number): { rows: string[]; thinkingRows: Map<number, number> } {
+    const rows: string[] = [];
+    const thinkingRows = new Map<number, number>();
+    for (let index = 0; index < this.transcriptLines.length; index++) {
+      const line = this.transcriptLines[index];
+      const entryId = this.clickableThinkingRows.get(index);
+      for (const chunk of line ? wrapTextWithAnsi(line, Math.max(1, innerWidth)) : [""]) {
+        rows.push(chunk);
+        if (entryId !== undefined) {
+          thinkingRows.set(rows.length - 1, entryId);
+        }
       }
-      wrapped.push(...wrapTextWithAnsi(line, Math.max(1, innerWidth)));
     }
-    return wrapped;
+    return { rows, thinkingRows };
   }
 
   private getDialogHeight(): number {
@@ -1587,10 +1630,23 @@ export class BtwOverlayComponent extends Container implements Focusable {
   // Fullscreen Pi dispatches normalized mouse input before handleInput.
   // Container handlers also return the target and coordinate transform.
   override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
-    if (event.type !== "wheel") return undefined;
-    if (event.wheelDelta) this.scrollTranscript(event.wheelDelta);
-    // Consume even at a scroll boundary, otherwise Pi scrolls the transcript
-    // underneath the overlay. Wheel input must not change keyboard focus.
+    if (event.type === "wheel") {
+      if (event.wheelDelta) this.scrollTranscript(event.wheelDelta);
+      // Consume even at a scroll boundary, otherwise Pi scrolls the transcript
+      // underneath the overlay. Wheel input must not change keyboard focus.
+      return this.handledMouse(event);
+    }
+    // Released clicks land here (presses fall through to text selection) and only
+    // a single one toggles: the second click of a double click is Pi's word
+    // selection and must not toggle the block back.
+    if (event.type === "click" && event.button === "left" && (event.clickCount ?? 1) === 1
+      && this.toggleThinkingEntryAt(event.y)) {
+      return this.handledMouse(event);
+    }
+    return undefined;
+  }
+
+  private handledMouse(event: TuiMouseEvent): NonNullable<ReturnType<Container["handleMouse"]>> {
     return {
       handled: true,
       target: {
@@ -1601,6 +1657,18 @@ export class BtwOverlayComponent extends Container implements Focusable {
         height: event.height,
       },
     };
+  }
+
+  /** Toggles the block this frame row belongs to; false for a row outside any block. */
+  private toggleThinkingEntryAt(frameRow: number): boolean {
+    const entryId = this.renderedThinkingRows.get(frameRow);
+    if (entryId === undefined) {
+      return false;
+    }
+    const visible = this.thinkingVisibilityOverrides.get(entryId) ?? !this.effectiveThinkingHidden;
+    this.thinkingVisibilityOverrides.set(entryId, !visible);
+    this.refresh();
+    return true;
   }
 
   private getMouseScrollDelta(data: string): number | null {
@@ -1625,6 +1693,19 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
     if (matchesBtwWidthToggle(data)) {
       this.onToggleWidthCallback();
+      return;
+    }
+
+    // Overlay-scoped ctrl+t (same action id as the main editor).
+    if (this.keybindings.matches(data, "app.thinking.toggle")) {
+      const hidden = !this.effectiveThinkingHidden;
+      // Three-state override: landing back on the main thread's own value drops
+      // the override, so one press hides thinking here and the next press hands
+      // control back to `hideThinkingBlock` instead of latching the overlay.
+      const mainThreadHidden = this.getHideThinkingBlock();
+      this.thinkingHiddenOverride = hidden === mainThreadHidden ? null : hidden;
+      this.thinkingVisibilityOverrides.clear();
+      this.refresh();
       return;
     }
 
@@ -1679,14 +1760,14 @@ export class BtwOverlayComponent extends Container implements Focusable {
       this.contentWidth = contentWidth;
       this.rebuildTranscriptLines();
     }
-    const transcriptLines = this.wrapTranscript(innerWidth);
+    const { rows: transcriptRows, thinkingRows } = this.wrapTranscript(innerWidth);
     const dialogHeight = this.getDialogHeight();
     const chromeHeight = BTW_OVERLAY_CHROME_LINES;
     const completionRows = this.completionRows();
     const transcriptHeight = Math.max(1, dialogHeight - chromeHeight - completionRows.length);
     this.transcriptViewportHeight = transcriptHeight;
 
-    const maxScroll = Math.max(0, transcriptLines.length - transcriptHeight);
+    const maxScroll = Math.max(0, transcriptRows.length - transcriptHeight);
     if (this.followTranscript) {
       this.transcriptScrollOffset = maxScroll;
     } else {
@@ -1696,7 +1777,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
       }
     }
 
-    const visibleTranscript = transcriptLines.slice(
+    const visibleTranscript = transcriptRows.slice(
       this.transcriptScrollOffset,
       this.transcriptScrollOffset + transcriptHeight,
     );
@@ -1713,6 +1794,20 @@ export class BtwOverlayComponent extends Container implements Focusable {
     lines.push(this.frameLine(this.theme.fg("accent", this.theme.bold(this.modeTextValue.trim())), innerWidth));
     lines.push(this.frameLine(this.theme.fg("dim", summary), innerWidth));
     lines.push(this.ruleLine(innerWidth));
+
+    // Click hit-test snapshot: the thinking rows of the frame laid out here, keyed
+    // by the frame row they draw on. Keyed off the real layout rather than live
+    // state, so a click still resolves to what is on screen after refresh() or
+    // scrollTranscript() already changed what the next frame will show.
+    const transcriptTop = lines.length;
+    const renderedThinkingRows = new Map<number, number>();
+    for (const [wrappedRow, entryId] of thinkingRows) {
+      const frameRow = transcriptTop + wrappedRow - this.transcriptScrollOffset;
+      if (frameRow >= transcriptTop && frameRow < transcriptTop + transcriptHeight) {
+        renderedThinkingRows.set(frameRow, entryId);
+      }
+    }
+    this.renderedThinkingRows = renderedThinkingRows;
 
     for (const line of visibleTranscript) {
       lines.push(this.frameLine(line, innerWidth));
@@ -1749,12 +1844,28 @@ export class BtwOverlayComponent extends Container implements Focusable {
   }
 
   private rebuildTranscriptLines(): void {
-    this.transcriptLines = buildOverlayTranscript(
-      this.readTranscriptEntries(),
+    const entries = this.readTranscriptEntries();
+    // btw:clear / btw:new / restoreThread swap the entries array and restart ids, so
+    // per-entry state and the hit-test snapshot must not carry onto a recycled id.
+    if (this.lastTranscriptRef !== null && this.lastTranscriptRef !== entries) {
+      this.thinkingVisibilityOverrides.clear();
+      this.thinkingHiddenOverride = null;
+      this.renderedThinkingRows = new Map();
+    }
+    this.lastTranscriptRef = entries;
+
+    // Visibility: per-entry click override → overlay ctrl+t → main session toggle.
+    // Hoisted once: getSettings() deep-copies, and streaming rebuilds run per frame.
+    const effectiveHidden = this.effectiveThinkingHidden;
+    const { lines, thinkingRows } = buildOverlayTranscript(
+      entries,
       this.theme,
       this.markdownTheme,
       this.contentWidth,
+      (entryId) => this.thinkingVisibilityOverrides.get(entryId) ?? !effectiveHidden,
     );
+    this.transcriptLines = lines;
+    this.clickableThinkingRows = thinkingRows;
   }
 
   refresh(): void {
@@ -1779,6 +1890,24 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.hintsText.setText(this.hintsTextValue);
     this.tui.requestRender();
   }
+}
+
+/**
+ * Whether the main thread hides thinking blocks.
+ *
+ * `ExtensionAPI.getSettings` and `Settings.hideThinkingBlock` only exist from pi
+ * 0.99.0, while this package supports pi >= 0.85.1, where neither is declared nor
+ * present - a direct call is a typecheck error at the minimum supported version
+ * and a TypeError at runtime. Read it structurally, and treat settings this Pi
+ * cannot give us as "not hidden": thinking stays visible, which is what the
+ * overlay did before it followed the main thread's setting.
+ */
+function readMainHideThinkingBlock(pi: ExtensionAPI): boolean {
+  const settings = pi as { getSettings?: () => { hideThinkingBlock?: boolean } };
+  if (typeof settings.getSettings !== "function") {
+    return false;
+  }
+  return settings.getSettings().hideThinkingBlock === true;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -2394,6 +2523,7 @@ export default function (pi: ExtensionAPI) {
               void toggleOverlayWidth(ctx);
             },
             () => activeBtwSession?.workspace?.label ?? "local",
+            () => readMainHideThinkingBlock(pi),
           );
 
           overlay.focused = runtime.handle?.isFocused() ?? true;

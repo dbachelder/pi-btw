@@ -614,8 +614,12 @@ function createHarness(
     italic: (text: string) => text,
     bold: (text: string) => text,
   };
+  const keybindingMatches = options.keybindingMatches ?? ((_data: string, _id: string) => false);
   const keybindings = {
-    matches: options.keybindingMatches ?? ((_data: string, _id: string) => false),
+    matches: keybindingMatches,
+    // Bind ctrl+t only for actions this fake can match, so the overlay never
+    // hints a key that its own matches() would refuse.
+    getKeys: (id: string) => (keybindingMatches("\x14", id) ? ["ctrl+t"] : []),
   };
 
   const sessionManager = {
@@ -628,6 +632,7 @@ function createHarness(
   let idle = true;
   let hasCredentials = true;
   let mainThinkingLevel: string = "off";
+  let hideThinkingBlockSetting = false;
   let credentialSource: string | undefined;
   let authResolver: ((model: { provider: string; id: string; api: string }) => TestAuthResult | Promise<TestAuthResult>) | null = null;
   let configuredAuthResolver: ((model: { provider: string; id: string; api: string }) => boolean) | null = null;
@@ -725,6 +730,7 @@ function createHarness(
     setModel: vi.fn(async () => true) as any,
     getThinkingLevel: vi.fn(() => mainThinkingLevel) as any,
     setThinkingLevel: vi.fn() as any,
+    getSettings: vi.fn(() => ({ hideThinkingBlock: hideThinkingBlockSetting })) as any,
     registerProvider: vi.fn() as any,
   } as unknown as ExtensionAPI;
 
@@ -888,6 +894,9 @@ function createHarness(
     },
     setMainThinkingLevel(value: string) {
       mainThinkingLevel = value;
+    },
+    setHideThinkingBlock(value: boolean) {
+      hideThinkingBlockSetting = value;
     },
     /** Register a model so ctx.modelRegistry.find(provider, id) returns it (with the given api). */
     registerModel(provider: string, id: string, api: string) {
@@ -2638,6 +2647,122 @@ describe("btw runtime behavior", () => {
     expect(finalReadHeader).toBeGreaterThan(finalBashHeader + 2);
     expect(lines.filter((line) => line.includes("↳ result"))).toHaveLength(2);
     expect(lines.some((line) => line.includes("↳ running"))).toBe(false);
+  });
+
+  it("keeps thinking visible on a Pi that has no getSettings", async () => {
+    // pi added getSettings in 0.99.0; the peer floor is 0.85.1, where reading it is
+    // neither typed nor callable. The overlay still has to open, and the thinking
+    // visibility path has to resolve to "not hidden" - which is what this overlay
+    // did before it could follow the main thread's setting at all.
+    const harness = createHarness([]);
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "thinking_delta" as const, delta: "Inspecting package.json" };
+      yield { type: "text_delta" as const, delta: "The package is pi-btw." };
+      yield {
+        type: "done" as const,
+        message: {
+          ...makeAssistantMessage("The package is pi-btw."),
+          content: buildAssistantContent("Inspecting package.json", "The package is pi-btw."),
+        },
+      };
+    });
+
+    await harness.runSessionStart();
+    delete (harness.api as any).getSettings;
+
+    await harness.command("btw", "what is this package?");
+
+    const overlay = harness.latestOverlayComponent();
+    // transcriptText() refreshes, so the assertion covers the real read: a rebuild
+    // asks effectiveThinkingHidden, which asks the missing setting.
+    const transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+  });
+
+  it("collapses thinking entries in the overlay when the main thread hides thinking blocks", async () => {
+    const harness = createHarness([], {
+      keybindingMatches: (_data: string, id: string) => id === "app.thinking.toggle",
+      theme: {
+        fg: (name: string, text: string) => `<fg:${name}>${text}</fg:${name}>`,
+        bg: (name: string, text: string) => `<bg:${name}>${text}</bg:${name}>`,
+        italic: (text: string) => `<italic>${text}</italic>`,
+        bold: (text: string) => `<bold>${text}</bold>`,
+      },
+    });
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "thinking_delta" as const, delta: "Inspecting package.json" };
+      yield { type: "text_delta" as const, delta: "The package is pi-btw." };
+      yield {
+        type: "done" as const,
+        message: {
+          ...makeAssistantMessage("The package is pi-btw."),
+          content: buildAssistantContent("Inspecting package.json", "The package is pi-btw."),
+        },
+      };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "what is this package?");
+
+    const overlay = harness.latestOverlayComponent();
+
+    let transcript = transcriptText(overlay);
+    expect(transcript).toContain("<italic><fg:warning>Inspecting package.json</fg:warning></italic>");
+
+    harness.setHideThinkingBlock(true);
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
+
+    const clickAt = (y: number) => ({
+      type: "click" as const,
+      button: "left" as const,
+      x: 5,
+      y,
+      // Offset from the frame-local coords, as an inset overlay's are.
+      screenX: 15,
+      screenY: y + 2,
+      width: 80,
+      height: 24,
+      shift: false,
+      alt: false,
+      ctrl: false,
+    });
+
+    const clickThinkingRow = () => {
+      // Locate the badge row in the rendered frame instead of hardcoding the
+      // chrome offset, so a layout change cannot hide a wrong click mapping.
+      const frame = overlay.render(80);
+      const row = frame.findIndex((line: string) => line.includes("Thinking"));
+      expect(row).toBeGreaterThan(-1);
+      return overlay.handleMouse(clickAt(row));
+    };
+
+    expect(clickThinkingRow()?.handled).toBe(true);
+
+    transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+
+    expect(clickThinkingRow()?.handled).toBe(true);
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
+
+    // Overlay ctrl+t: resets per-entry clicks. The main toggle is still hidden
+    // here, so the first press expands overlay-wide; the next collapses again.
+    overlay.handleInput("\x14");
+    transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+
+    overlay.handleInput("\x14");
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
   });
 
   it("transcript inspection exposes streaming and failure state", async () => {

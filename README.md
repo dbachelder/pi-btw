@@ -100,6 +100,8 @@ pi install /absolute/path/to/pi-btw
 - the focused composer keeps the terminal cursor at the BTW input for IME candidate positioning, including during background main-session redraws
 - mouse-wheel input over BTW scrolls its transcript without scrolling the main session, including at the top/bottom boundaries; recent Pi fullscreen versions route wheel input outside BTW to the main session (on Pi 0.85.x, switch focus to the main editor first)
 - `Up` / `Down` and `PageUp` / `PageDown` scroll the focused BTW transcript (Up/Down navigate suggestions while slash completion is open)
+- thinking blocks fold. The fold state lives in the overlay only: it is never written to settings, and `/btw:new`, `/btw:clear`, a mode switch, or a restored thread resets it
+  - thinking blocks: a folded block is one `Thinking ...` row. Blocks follow the main thread's `hideThinkingBlock` (visible unless the main session hides thinking) on Pi 0.99.0 or newer, and stay visible on older Pi, which cannot read that setting. In Pi fullscreen mode a click anywhere inside a block folds just that block; `ctrl+t` (follows a remapped `app.thinking.toggle`) toggles every block
 - `Alt+w` toggles the overlay between the framed window layout (inset from the terminal edges) and a full-width layout
 - full-width mode makes terminal Shift+drag selection capture only the dialog's own text, which is handy for copying without pulling in surrounding main-screen content
 - window mode keeps the full box frame; full-width mode drops the side borders and corner glyphs (keeping only horizontal rules) so those border columns never land inside a drag selection

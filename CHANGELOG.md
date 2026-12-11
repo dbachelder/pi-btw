@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- Thinking blocks in the BTW overlay fold to a single `Thinking ...` row: click a
+  block (Pi fullscreen mode) to fold it, or press `ctrl+t` to toggle every block.
+  Thinking follows the main thread's `hideThinkingBlock` on Pi 0.99.0+ and stays
+  visible on older Pi; the overlay never writes that setting.
+
 ## [0.9.1] - 2026-12-10
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.9.0.
