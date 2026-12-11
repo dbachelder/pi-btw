@@ -1807,10 +1807,18 @@ export class BtwOverlayComponent extends Container implements Focusable {
     return true;
   }
 
-  private completionRows(): string[] {
+  private completionRows(maxRows: number): string[] {
     this.updateCompletions();
-    const start = Math.max(0, this.completionIndex - 4);
-    return this.completionItems.slice(start, start + 5).map((command, index) => {
+    const count = Math.max(0, Math.min(5, maxRows, this.completionItems.length));
+    if (!count) {
+      return [];
+    }
+    // Keep the highlighted command inside the visible window.
+    const start = Math.min(
+      Math.max(0, this.completionIndex - (count - 1)),
+      Math.max(0, this.completionItems.length - count),
+    );
+    return this.completionItems.slice(start, start + count).map((command, index) => {
       const selected = start + index === this.completionIndex;
       return this.theme.fg(selected ? "accent" : "dim",
         `${selected ? "→" : " "} /${command.name}  ${command.description}`);
@@ -2017,7 +2025,8 @@ export class BtwOverlayComponent extends Container implements Focusable {
     const { rows: wrappedRows, refs } = this.wrapTranscript(innerWidth);
     const dialogHeight = this.getDialogHeight();
     const chromeHeight = BTW_OVERLAY_CHROME_LINES;
-    const completionRows = this.completionRows();
+    // Menu rows come out of the dialog's budget, so the frame keeps its bottom rule.
+    const completionRows = this.completionRows(dialogHeight - chromeHeight - 1);
     const transcriptHeight = Math.max(1, dialogHeight - chromeHeight - completionRows.length);
     this.transcriptViewportHeight = transcriptHeight;
 
