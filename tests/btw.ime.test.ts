@@ -1,21 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initTheme, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, Input, KeybindingsManager, Text, TUI_KEYBINDINGS, TuiAltScreen, visibleWidth, type Terminal, type TUI } from "@earendil-works/pi-tui";
-import { BtwOverlayComponent } from "../extensions/btw";
-
-initTheme("dark", false);
-const theme = {
-  fg: (_color: string, text: string) => text,
-  bg: (_color: string, text: string) => text,
-  bold: (text: string) => text,
-} as ExtensionContext["ui"]["theme"];
+import { describe, expect, it, vi } from "vitest";
+import { CURSOR_MARKER, Input, Text, TuiAltScreen, visibleWidth, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import { makeOverlay, pinTerminalRows } from "./helpers/overlay-harness";
 
 function fixture(mode: "window" | "full", tui?: TUI) {
-  return new BtwOverlayComponent(
-    tui ?? { mode: "fullscreen", requestRender: vi.fn() } as unknown as TUI,
-    theme, new KeybindingsManager(TUI_KEYBINDINGS), () => [], () => null,
-    () => "contextual", () => mode, vi.fn(), vi.fn(), vi.fn(), vi.fn(),
-  );
+  return makeOverlay({ tui, widthMode: mode });
 }
 
 function cursorPosition(lines: readonly string[]) {
@@ -27,15 +15,7 @@ function cursorPosition(lines: readonly string[]) {
   return positions[0];
 }
 
-let originalRows: PropertyDescriptor | undefined;
-beforeEach(() => {
-  originalRows = Object.getOwnPropertyDescriptor(process.stdout, "rows");
-  Object.defineProperty(process.stdout, "rows", { value: 30, configurable: true });
-});
-afterEach(() => {
-  if (originalRows) Object.defineProperty(process.stdout, "rows", originalRows);
-  else Reflect.deleteProperty(process.stdout, "rows");
-});
+pinTerminalRows(30);
 
 describe("BTW IME cursor positioning", () => {
   const cases = (["window", "full"] as const).flatMap((mode) =>
