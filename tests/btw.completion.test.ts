@@ -1,24 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { initTheme, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth, type TUI } from "@earendil-works/pi-tui";
-import { BtwOverlayComponent, BTW_COMMANDS } from "../extensions/btw";
-
-initTheme("dark", false);
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { BTW_COMMANDS } from "../extensions/btw";
+import { makeOverlay, pinTerminalRows } from "./helpers/overlay-harness";
 
 function fixture() {
   const submit = vi.fn();
   const dismiss = vi.fn();
-  const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as ExtensionContext["ui"]["theme"];
-  const keybindings = new KeybindingsManager({
-    ...TUI_KEYBINDINGS, "app.clear": { defaultKeys: "ctrl+c", description: "Clear composer" },
-  });
-  const overlay = new BtwOverlayComponent(
-    { mode: "fullscreen", requestRender: vi.fn() } as unknown as TUI,
-    theme, keybindings, () => [], () => null, () => "contextual", () => "window",
-    submit, dismiss, vi.fn(), vi.fn(),
-  );
+  const overlay = makeOverlay({ keys: { "app.clear": "ctrl+c" }, submit, dismiss });
   return { overlay, submit, dismiss };
 }
+
+pinTerminalRows(30);
 
 const down = "\x1b[B";
 const up = "\x1b[A";

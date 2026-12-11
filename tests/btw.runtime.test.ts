@@ -2626,8 +2626,14 @@ describe("btw runtime behavior", () => {
     expect(bashHeader).toBeGreaterThanOrEqual(0);
     expect(readHeader).toBeGreaterThan(bashHeader);
     expect(lines[bashHeader + 1]).toContain("↳ running");
+    // Badge row, then the result header, then the output.
     expect(lines[readHeader + 1]).toContain("↳ result");
     expect(lines[readHeader + 2]).toContain("name: pi-btw");
+    // Pairing, not arrival order: read's output paints under read, while bash's
+    // block holds nothing but its own pending marker.
+    const pendingBlock = lines.slice(bashHeader + 1, readHeader);
+    expect(pendingBlock.some((line) => line.includes("↳ running"))).toBe(true);
+    expect(pendingBlock.some((line) => line.includes("pi-btw"))).toBe(false);
 
     release();
     await pendingCommand;
@@ -2636,16 +2642,16 @@ describe("btw runtime behavior", () => {
     lines = transcriptText(overlay).split("\n");
     const finalBashHeader = lines.findIndex((line) => line.includes("bash") && line.includes("sleep 2 && echo SLOW"));
     const finalReadHeader = lines.findIndex((line) => line.includes("read") && line.includes("SKILL.md"));
-    expect(lines.slice(finalBashHeader + 1, finalBashHeader + 3)).toEqual([
-      expect.stringContaining("↳ result"),
-      expect.stringContaining("SLOW"),
-    ]);
-    expect(lines.slice(finalReadHeader + 1, finalReadHeader + 3)).toEqual([
-      expect.stringContaining("↳ result"),
-      expect.stringContaining("name: pi-btw"),
-    ]);
+    // Each result paints once, directly under the call that produced it: badge row,
+    // its `↳ result` header, then the output.
+    expect(lines[finalBashHeader + 1]).toContain("↳ result");
+    expect(lines[finalBashHeader + 2]).toContain("SLOW");
+    expect(lines[finalBashHeader + 2]).not.toContain("pi-btw");
+    expect(lines[finalReadHeader + 2]).toContain("name: pi-btw");
     expect(finalReadHeader).toBeGreaterThan(finalBashHeader + 2);
-    expect(lines.filter((line) => line.includes("↳ result"))).toHaveLength(2);
+    expect(lines.slice(0, finalReadHeader).filter((line) => line.includes("name: pi-btw"))).toHaveLength(0);
+    // The badge row names the command; the result row is the one carrying "SLOW" alone.
+    expect(lines.filter((line) => line.includes("SLOW") && !line.includes("echo"))).toHaveLength(1);
     expect(lines.some((line) => line.includes("↳ running"))).toBe(false);
   });
 
@@ -2793,7 +2799,6 @@ describe("btw runtime behavior", () => {
     expect(findLatest(entries, (entry: any) => entry.type === "tool-result")).toMatchObject({
       toolName: "read",
       content: '{"name":"pi-btw"}',
-      truncated: false,
       isError: false,
       streaming: false,
     });

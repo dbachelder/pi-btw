@@ -9,6 +9,9 @@ All notable changes to this project are documented here.
   block (Pi fullscreen mode) to fold it, or press `ctrl+t` to toggle every block.
   Thinking follows the main thread's `hideThinkingBlock` on Pi 0.99.0+ and stays
   visible on older Pi; the overlay never writes that setting.
+- Tool results fold the same way. `ctrl+o` toggles every tool, and a click folds one
+  tool once its result has arrived. A folded result shows a 5-row preview ending in
+  `... (ctrl+o to expand)`.
 
 ## [0.9.1] - 2026-12-10
 
