@@ -73,6 +73,8 @@ const BTW_DEFAULT_FOCUS_SHORTCUTS: readonly KeyId[] = [Key.alt("/"), Key.super("
 const BTW_FOCUS_KEYS_ENV = "PI_BTW_FOCUS_KEYS";
 const BTW_DEFAULT_WIDTH_SHORTCUTS: readonly KeyId[] = [Key.alt("w")];
 const BTW_WIDTH_KEYS_ENV = "PI_BTW_WIDTH_KEYS";
+const BTW_DEFAULT_HEIGHT_SHORTCUTS: readonly KeyId[] = [Key.alt("h")];
+const BTW_HEIGHT_KEYS_ENV = "PI_BTW_HEIGHT_KEYS";
 const BTW_SHORTCUT_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
 // Function keys type nothing and the overlay ignores them, so they are the only base keys that
 // may be bound without ctrl/alt/super.
@@ -91,7 +93,7 @@ const BTW_SHORTCUT_SYMBOL_KEYS = new Set([
   "(", ")", "_", "+", "|", "~", "{", "}", ":", "<", ">", "?",
 ]);
 
-export type BtwShortcutBindings = { focus: readonly KeyId[]; width: readonly KeyId[] };
+export type BtwShortcutBindings = { focus: readonly KeyId[]; width: readonly KeyId[]; height: readonly KeyId[] };
 export type BtwShortcutAction = keyof BtwShortcutBindings;
 
 const BTW_SHORTCUT_MODIFIER_ORDER = ["ctrl", "shift", "alt", "super"] as const;
@@ -160,7 +162,23 @@ export function resolveBtwShortcutBindings(env: NodeJS.ProcessEnv = process.env)
   if (width.length > 0 && remainingWidth.length === 0) {
     console.warn(`pi-btw: ${BTW_WIDTH_KEYS_ENV} has no usable entries; the toggle is disabled.`);
   }
-  return { focus, width: remainingWidth };
+  // Two toggles already own a key ahead of height: focus, then width, then height.
+  const height = resolveBtwShortcuts(env[BTW_HEIGHT_KEYS_ENV], BTW_HEIGHT_KEYS_ENV, BTW_DEFAULT_HEIGHT_SHORTCUTS);
+  const heightFocusConflicts = height.filter((key) => focusKeys.has(canonicalShortcutKey(key)));
+  if (heightFocusConflicts.length > 0) {
+    console.warn(`pi-btw: ${BTW_HEIGHT_KEYS_ENV}: focus wins conflicting ${heightFocusConflicts.join(", ")}.`);
+  }
+  const widthKeys = new Set(remainingWidth.map(canonicalShortcutKey));
+  const heightAfterFocus = height.filter((key) => !focusKeys.has(canonicalShortcutKey(key)));
+  const heightWidthConflicts = heightAfterFocus.filter((key) => widthKeys.has(canonicalShortcutKey(key)));
+  if (heightWidthConflicts.length > 0) {
+    console.warn(`pi-btw: ${BTW_HEIGHT_KEYS_ENV}: width wins conflicting ${heightWidthConflicts.join(", ")}.`);
+  }
+  const remainingHeight = heightAfterFocus.filter((key) => !widthKeys.has(canonicalShortcutKey(key)));
+  if (height.length > 0 && remainingHeight.length === 0) {
+    console.warn(`pi-btw: ${BTW_HEIGHT_KEYS_ENV} has no usable entries; the toggle is disabled.`);
+  }
+  return { focus, width: remainingWidth, height: remainingHeight };
 }
 
 // Grammar check: distinct recognized modifiers, then one base key. A modified "escape" is
@@ -242,8 +260,11 @@ export function getBtwPrimaryShortcutLabel(action: BtwShortcutAction, bindings: 
 export function buildBtwShortcutHint(bindings: BtwShortcutBindings): string {
   const focus = getBtwPrimaryShortcutLabel("focus", bindings);
   const width = getBtwPrimaryShortcutLabel("width", bindings);
+  const height = getBtwPrimaryShortcutLabel("height", bindings);
   // Esc leads the line; new toggle hints append after it in definition order.
-  return ["Esc", "↑↓ scroll", focus && `${focus} focus`, width && `${width} width`].filter(Boolean).join(" · ");
+  return ["Esc", "↑↓ scroll", focus && `${focus} focus`, width && `${width} width`, height && `${height} height`]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 const BTW_SHORTCUT_BINDINGS = resolveBtwShortcutBindings();
@@ -252,7 +273,13 @@ function matchesBtwShortcut(data: string, action: BtwShortcutAction): boolean {
   return BTW_SHORTCUT_BINDINGS[action].some((shortcut) => matchesKey(data, shortcut));
 }
 
-type BtwOverlayWidthMode = "window" | "full";
+export type BtwOverlayLayoutMode = "window" | "full";
+const BTW_LAYOUT_MODE_CYCLE: readonly BtwOverlayLayoutMode[] = ["window", "full"];
+
+function nextBtwPreset<T>(cycle: readonly T[], current: T): T {
+  const index = cycle.indexOf(current);
+  return cycle[(index + 1 + cycle.length) % cycle.length];
+}
 
 const BTW_SYSTEM_PROMPT = [
   "You are having an aside conversation with the user, separate from their main working session.",
@@ -1602,6 +1629,37 @@ function notify(ctx: ExtensionContext | ExtensionCommandContext, message: string
 
 /** Fixed overlay rows outside the transcript viewport (must match render() structure). */
 const BTW_OVERLAY_CHROME_LINES = 9;
+const BTW_MIN_TRANSCRIPT_ROWS = 1;
+const BTW_FRAME_ROWS = BTW_OVERLAY_CHROME_LINES + BTW_MIN_TRANSCRIPT_ROWS;
+/** The frame plus a two-row slash-completion menu. */
+const BTW_MIN_DIALOG_ROWS = BTW_FRAME_ROWS + 2;
+// 78% is the long-standing window height: unchanged on terminals up to ~42 rows, and only taller
+// terminals grow past the old 32-row cap instead of leaving rows empty below the dialog.
+const BTW_HEIGHT_PERCENT: Record<BtwOverlayLayoutMode, number> = { window: 78, full: 100 };
+/** Today's 18-row floor for the window preset, kept while the terminal has room for it. */
+const BTW_MIN_WINDOW_ROWS = 18;
+/** Rows kept free for the main session, Pi's 1-row top margin included. */
+const BTW_VISIBLE_MAIN_ROWS = 2;
+
+function btwTerminalRows(terminalRows: number | undefined): number {
+  return typeof terminalRows === "number" && Number.isFinite(terminalRows) && terminalRows > 0
+    ? Math.floor(terminalRows) : 30;
+}
+
+/**
+ * Rows the dialog occupies for `mode`: the mode's share of the terminal, clamped between that
+ * mode's floor (18 for `window`, 12 for `full`) and the rows the overlay can use. At or below
+ * BTW_FRAME_ROWS the terminal cannot hold the frame plus Pi's top margin, so Pi clips whatever
+ * overflows.
+ */
+export function getBtwDialogRows(mode: BtwOverlayLayoutMode, terminalRows?: number): number {
+  const rows = btwTerminalRows(terminalRows);
+  const ceiling = Math.max(BTW_FRAME_ROWS, rows - (mode === "full" ? 1 : BTW_VISIBLE_MAIN_ROWS));
+  const floor = mode === "window" ? BTW_MIN_WINDOW_ROWS : BTW_MIN_DIALOG_ROWS;
+  const minRows = Math.min(floor, ceiling);
+  return Math.min(ceiling, Math.max(minRows, Math.floor((rows * BTW_HEIGHT_PERCENT[mode]) / 100)));
+}
+
 /** Indent applied to transcript block bodies. */
 const BTW_BLOCK_INDENT = "    ";
 // Collapsed tool results preview this many wrapped rows, for every tool. Upstream
@@ -1649,13 +1707,15 @@ export class BtwOverlayComponent extends Container implements Focusable {
   private readonly readTranscriptEntries: () => BtwTranscript;
   private readonly getStatus: () => string | null;
   private readonly getMode: () => BtwThreadMode;
-  private readonly getWidthMode: () => BtwOverlayWidthMode;
+  private readonly getWidthMode: () => BtwOverlayLayoutMode;
+  private readonly getHeightMode: () => BtwOverlayLayoutMode;
   private readonly getWorkspaceLabel: () => string;
   private readonly getHideThinkingBlock: () => boolean;
   private readonly onSubmitCallback: (value: string) => void;
   private readonly onDismissCallback: () => void;
   private readonly onUnfocusCallback: () => void;
   private readonly onToggleWidthCallback: () => void;
+  private readonly onToggleHeightCallback: () => void;
   private readonly tui: TUI;
   private readonly theme: ExtensionContext["ui"]["theme"];
   private readonly markdownTheme: MarkdownTheme;
@@ -1709,13 +1769,15 @@ export class BtwOverlayComponent extends Container implements Focusable {
     readTranscriptEntries: () => BtwTranscript,
     getStatus: () => string | null,
     getMode: () => BtwThreadMode,
-    getWidthMode: () => BtwOverlayWidthMode,
+    getWidthMode: () => BtwOverlayLayoutMode,
     onSubmit: (value: string) => void,
     onDismiss: () => void,
     onUnfocus: () => void,
     onToggleWidth: () => void,
     getWorkspaceLabel: () => string = () => "local",
     getHideThinkingBlock: () => boolean = () => false,
+    getHeightMode: () => BtwOverlayLayoutMode = () => "window",
+    onToggleHeight: () => void = () => {},
   ) {
     super();
     this.tui = tui;
@@ -1730,12 +1792,14 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.getStatus = getStatus;
     this.getMode = getMode;
     this.getWidthMode = getWidthMode;
+    this.getHeightMode = getHeightMode;
     this.getWorkspaceLabel = getWorkspaceLabel;
     this.getHideThinkingBlock = getHideThinkingBlock;
     this.onSubmitCallback = onSubmit;
     this.onDismissCallback = onDismiss;
     this.onUnfocusCallback = onUnfocus;
     this.onToggleWidthCallback = onToggleWidth;
+    this.onToggleHeightCallback = onToggleHeight;
 
     this.input = new Input();
     this.input.onSubmit = (value) => {
@@ -1790,6 +1854,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
   private handleCompletionInput(data: string): boolean {
     this.updateCompletions();
+    // Gate on the matches, not the menu rows: a dialog too short to paint the menu still completes.
     if (!this.completionItems.length || this.keybindings.matches(data, "app.clear")) return false;
     if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
       const delta = matchesKey(data, Key.up) ? -1 : 1;
@@ -1807,13 +1872,16 @@ export class BtwOverlayComponent extends Container implements Focusable {
     return true;
   }
 
+  private completionMenuBudget(): number {
+    return this.getDialogHeight() - BTW_OVERLAY_CHROME_LINES - BTW_MIN_TRANSCRIPT_ROWS;
+  }
+
   private completionRows(maxRows: number): string[] {
     this.updateCompletions();
     const count = Math.max(0, Math.min(5, maxRows, this.completionItems.length));
     if (!count) {
       return [];
     }
-    // Keep the highlighted command inside the visible window.
     const start = Math.min(
       Math.max(0, this.completionIndex - (count - 1)),
       Math.max(0, this.completionItems.length - count),
@@ -1875,8 +1943,8 @@ export class BtwOverlayComponent extends Container implements Focusable {
   }
 
   private getDialogHeight(): number {
-    const terminalRows = process.stdout.rows ?? 30;
-    return Math.max(18, Math.min(32, Math.floor(terminalRows * 0.78)));
+    // Pi slices the render to a maxHeight it resolves from this same terminal, so read its source.
+    return getBtwDialogRows(this.getHeightMode(), this.tui.terminal?.rows ?? process.stdout.rows);
   }
 
   private scrollTranscript(delta: number): void {
@@ -1961,6 +2029,11 @@ export class BtwOverlayComponent extends Container implements Focusable {
       return;
     }
 
+    if (matchesBtwShortcut(data, "height")) {
+      this.onToggleHeightCallback();
+      return;
+    }
+
     // Overlay-scoped folds, on the same action ids the main session binds (ctrl+t
     // for thinking, ctrl+o for tool output): each toggles one kind of block here,
     // decoupled from follow.
@@ -2025,9 +2098,8 @@ export class BtwOverlayComponent extends Container implements Focusable {
     const { rows: wrappedRows, refs } = this.wrapTranscript(innerWidth);
     const dialogHeight = this.getDialogHeight();
     const chromeHeight = BTW_OVERLAY_CHROME_LINES;
-    // Menu rows come out of the dialog's budget, so the frame keeps its bottom rule.
-    const completionRows = this.completionRows(dialogHeight - chromeHeight - 1);
-    const transcriptHeight = Math.max(1, dialogHeight - chromeHeight - completionRows.length);
+    const menuRows = this.completionRows(this.completionMenuBudget());
+    const transcriptHeight = Math.max(BTW_MIN_TRANSCRIPT_ROWS, dialogHeight - chromeHeight - menuRows.length);
     this.transcriptViewportHeight = transcriptHeight;
 
     const maxScroll = Math.max(0, wrappedRows.length - transcriptHeight);
@@ -2081,7 +2153,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
     lines.push(this.ruleLine(innerWidth));
     lines.push(this.frameLine(this.theme.fg("warning", this.statusTextValue.trim()), innerWidth));
-    for (const row of completionRows) lines.push(this.frameLine(row, innerWidth));
+    for (const row of menuRows) lines.push(this.frameLine(row, innerWidth));
     lines.push(this.inputFrameLine(dialogWidth));
     lines.push(this.frameLine(this.theme.fg("dim", this.hintsTextValue.trim()), innerWidth));
     lines.push(this.borderLine(innerWidth, "bottom"));
@@ -2184,7 +2256,8 @@ export default function (pi: ExtensionAPI) {
   let transcriptState = createEmptyTranscriptState();
   let overlayStatus: string | null = null;
   let overlayDraft = "";
-  let overlayWidthMode: BtwOverlayWidthMode = "window";
+  let overlayWidthMode: BtwOverlayLayoutMode = "window";
+  let overlayHeightMode: BtwOverlayLayoutMode = "window";
   let overlayRuntime: OverlayRuntime | null = null;
   let lastUiContext: ExtensionContext | ExtensionCommandContext | null = null;
   let activeBtwSession: BtwSessionRuntime | null = null;
@@ -2251,7 +2324,8 @@ export default function (pi: ExtensionAPI) {
   function getOverlayOptions(): OverlayOptions {
     const base: OverlayOptions = {
       minWidth: 72,
-      maxHeight: "78%",
+      // A ceiling only: getBtwDialogRows keeps the dialog under it, so a shrink never slices the bottom rule.
+      maxHeight: "100%",
       anchor: "top-center",
       nonCapturing: true,
     };
@@ -2265,7 +2339,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   async function toggleOverlayWidth(ctx: ExtensionContext | ExtensionCommandContext): Promise<void> {
-    overlayWidthMode = overlayWidthMode === "window" ? "full" : "window";
+    overlayWidthMode = nextBtwPreset(BTW_LAYOUT_MODE_CYCLE, overlayWidthMode);
 
     // overlayOptions is resolved once at showOverlay time, so a width change
     // requires tearing down and re-opening the overlay. The close path persists
@@ -2285,6 +2359,18 @@ export default function (pi: ExtensionAPI) {
       overlayWidthMode === "full"
         ? `Full-width mode. Shift+drag now selects only the dialog.${restoreHint}`
         : `Window mode.${expandHint}`,
+      ctx,
+    );
+  }
+
+  function toggleOverlayHeight(ctx: ExtensionContext | ExtensionCommandContext): void {
+    overlayHeightMode = nextBtwPreset(BTW_LAYOUT_MODE_CYCLE, overlayHeightMode);
+    // Blank when the height toggle has no key left, like the width status line.
+    const heightLabel = getBtwPrimaryShortcutLabel("height", BTW_SHORTCUT_BINDINGS);
+    const restoreHint = heightLabel ? ` ${heightLabel} to restore the window height.` : "";
+    const expandHint = heightLabel ? ` ${heightLabel} expands to the full height.` : "";
+    setOverlayStatus(
+      overlayHeightMode === "full" ? `Full height.${restoreHint}` : `Window height.${expandHint}`,
       ctx,
     );
   }
@@ -2800,6 +2886,8 @@ export default function (pi: ExtensionAPI) {
             },
             () => activeBtwSession?.workspace?.label ?? "local",
             () => readMainHideThinkingBlock(pi),
+            () => overlayHeightMode,
+            () => toggleOverlayHeight(ctx),
           );
 
           overlay.focused = runtime.handle?.isFocused() ?? true;
@@ -3663,6 +3751,18 @@ export default function (pi: ExtensionAPI) {
           return;
         }
         await toggleOverlayWidth(lastUiContext);
+      },
+    });
+  }
+
+  for (const shortcut of BTW_SHORTCUT_BINDINGS.height) {
+    pi.registerShortcut(shortcut, {
+      description: "Toggle the BTW overlay between its window and full heights.",
+      handler: async () => {
+        if (!overlayRuntime || !lastUiContext) {
+          return;
+        }
+        toggleOverlayHeight(lastUiContext);
       },
     });
   }
