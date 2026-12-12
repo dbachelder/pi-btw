@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-12
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
 
 ### Added
 - Thinking blocks in the BTW overlay fold to a single `Thinking ...` row: click a
@@ -15,6 +17,7 @@ All notable changes to this project are documented here.
 - An expanded tool result is capped like the main session at 2000 lines or 50KB,
   whichever hits first. A result now carries a header row only where it has something
   to say: `↳ error`, `↳ truncated`, or `↳ running…` while the call is still working.
+  Thanks @zghong for the report and the fix! (#77, fixes #76)
 
 ## [0.9.1] - 2026-12-10
 
