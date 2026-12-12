@@ -7,19 +7,30 @@ All notable changes to this project are documented here.
 ### Fixed
 - Shortcuts that would shadow the keys they control are refused: a base key needs `ctrl`, `alt`,
   or `super` unless it is an F-key, so `PI_BTW_WIDTH_KEYS=escape` no longer binds `Esc`.
-- Modified `escape` bindings (e.g. `alt+escape`) are rejected: pi-tui's key matcher refuses any
-  modifier on `escape`, so such a key could never fire.
+- Modified `escape` bindings (e.g. `alt+escape`) are rejected instead of registering a key that
+  can never fire.
 - The overlay's hint line was too long for ordinary terminals and got cut with no sign, hiding
   the width toggle and `Esc`; it now fits.
+- An open slash-completion menu now shares the dialog's rows instead of always taking five, so
+  the bottom border stays on screen on short terminals.
+- Shrinking the terminal while the dialog is open no longer slices its bottom rows on terminals
+  tall enough to hold the frame (11+ rows); shorter terminals still clip it, as before.
 
 ### Added
-- `PI_BTW_WIDTH_KEYS` remaps the width toggle (`Alt+w`) the way `PI_BTW_FOCUS_KEYS`
-  remaps focus. Both accept comma-separated lists of key identifiers.
+- `Alt+h` switches the dialog between window height and full height. Unlike `Alt+w` it re-lays
+  out in place, so the draft, cursor, transcript position, and slash completion survive the
+  switch, and the chosen layout stays for the session.
+- `PI_BTW_WIDTH_KEYS` remaps the width toggle and `PI_BTW_HEIGHT_KEYS` remaps the height toggle,
+  with the same comma-separated key lists as `PI_BTW_FOCUS_KEYS`.
 
 ### Changed
 - The hint line leads with `Esc` and shows each toggle's first configured key.
-- A configured list is taken literally: bad entries warn and are skipped, and a list left with
-  nothing bindable disables that toggle instead of falling back to the defaults.
+- A configured key list is taken literally: bad entries warn and are skipped, and a list left
+  with nothing bindable disables that toggle instead of falling back to the defaults.
+- A key bound by more than one toggle stays with focus, then width, then height; the later
+  toggle drops it with a warning.
+- The window height follows 78% of the terminal again on tall terminals instead of stopping at
+  32 rows, so it keeps its distance from the full-height preset.
 
 ## [0.10.1] - 2026-12-14
 
