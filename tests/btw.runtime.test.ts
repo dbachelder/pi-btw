@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import btwExtension, {
@@ -483,6 +484,17 @@ function createMockAgentSession(options: any) {
           continue;
         }
 
+        if (event.type === "tool_execution_update") {
+          emit({
+            type: "tool_execution_update",
+            toolCallId: event.toolCallId ?? `call-${record.promptCalls.length}`,
+            toolName: event.toolName,
+            args: event.args ?? {},
+            partialResult: event.partialResult,
+          });
+          continue;
+        }
+
         if (event.type === "tool_execution_end") {
           toolResults.push({ toolName: event.toolName, result: event.result, isError: event.isError ?? false });
           emit({
@@ -614,8 +626,12 @@ function createHarness(
     italic: (text: string) => text,
     bold: (text: string) => text,
   };
+  const keybindingMatches = options.keybindingMatches ?? ((_data: string, _id: string) => false);
   const keybindings = {
-    matches: options.keybindingMatches ?? ((_data: string, _id: string) => false),
+    matches: keybindingMatches,
+    // Bind ctrl+t only for actions this fake can match, so the overlay never
+    // hints a key that its own matches() would refuse.
+    getKeys: (id: string) => (keybindingMatches("\x14", id) ? ["ctrl+t"] : []),
   };
 
   const sessionManager = {
@@ -628,6 +644,7 @@ function createHarness(
   let idle = true;
   let hasCredentials = true;
   let mainThinkingLevel: string = "off";
+  let hideThinkingBlockSetting = false;
   let credentialSource: string | undefined;
   let authResolver: ((model: { provider: string; id: string; api: string }) => TestAuthResult | Promise<TestAuthResult>) | null = null;
   let configuredAuthResolver: ((model: { provider: string; id: string; api: string }) => boolean) | null = null;
@@ -725,6 +742,7 @@ function createHarness(
     setModel: vi.fn(async () => true) as any,
     getThinkingLevel: vi.fn(() => mainThinkingLevel) as any,
     setThinkingLevel: vi.fn() as any,
+    getSettings: vi.fn(() => ({ hideThinkingBlock: hideThinkingBlockSetting })) as any,
     registerProvider: vi.fn() as any,
   } as unknown as ExtensionAPI;
 
@@ -888,6 +906,9 @@ function createHarness(
     },
     setMainThinkingLevel(value: string) {
       mainThinkingLevel = value;
+    },
+    setHideThinkingBlock(value: boolean) {
+      hideThinkingBlockSetting = value;
     },
     /** Register a model so ctx.modelRegistry.find(provider, id) returns it (with the given api). */
     registerModel(provider: string, id: string, api: string) {
@@ -2568,14 +2589,15 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("<italic><fg:warning>Inspecting package.json</fg:warning></italic>");
     expect(transcript).toContain("<bold>read</bold>");
     expect(transcript).toContain("package.json");
-    expect(transcript).toContain("↳ result");
-    expect(transcript).toContain("(truncated)");
+    // A successful result carries no header row: its output sits under the call.
+    expect(transcript).not.toContain("↳ result");
+    expect(transcript).not.toContain("(truncated)");
     expect(transcript).toContain("line 1");
     expect(transcript).toContain("    <fg:dim>line 1</fg:dim>");
     expect(transcript).toContain("────────────────");
     expect(transcript).toContain("second question");
     expect(transcript).toContain("Second answer");
-    expect(transcript.indexOf("↳ result")).toBeGreaterThan(transcript.indexOf("<bold>read</bold>"));
+    expect(transcript.indexOf("<fg:dim>line 1</fg:dim>")).toBeGreaterThan(transcript.indexOf("<bold>read</bold>"));
     expect(transcript.indexOf("second question")).toBeGreaterThan(transcript.indexOf("────────────────"));
   });
 
@@ -2617,8 +2639,13 @@ describe("btw runtime behavior", () => {
     expect(bashHeader).toBeGreaterThanOrEqual(0);
     expect(readHeader).toBeGreaterThan(bashHeader);
     expect(lines[bashHeader + 1]).toContain("↳ running");
-    expect(lines[readHeader + 1]).toContain("↳ result");
-    expect(lines[readHeader + 2]).toContain("name: pi-btw");
+    // Badge row, then the output: a successful result has no header row.
+    expect(lines[readHeader + 1]).toContain("name: pi-btw");
+    // Pairing, not arrival order: read's output paints under read, while bash's
+    // block holds nothing but its own pending marker.
+    const pendingBlock = lines.slice(bashHeader + 1, readHeader);
+    expect(pendingBlock.some((line) => line.includes("↳ running"))).toBe(true);
+    expect(pendingBlock.some((line) => line.includes("pi-btw"))).toBe(false);
 
     release();
     await pendingCommand;
@@ -2627,17 +2654,419 @@ describe("btw runtime behavior", () => {
     lines = transcriptText(overlay).split("\n");
     const finalBashHeader = lines.findIndex((line) => line.includes("bash") && line.includes("sleep 2 && echo SLOW"));
     const finalReadHeader = lines.findIndex((line) => line.includes("read") && line.includes("SKILL.md"));
-    expect(lines.slice(finalBashHeader + 1, finalBashHeader + 3)).toEqual([
-      expect.stringContaining("↳ result"),
-      expect.stringContaining("SLOW"),
-    ]);
-    expect(lines.slice(finalReadHeader + 1, finalReadHeader + 3)).toEqual([
-      expect.stringContaining("↳ result"),
-      expect.stringContaining("name: pi-btw"),
-    ]);
-    expect(finalReadHeader).toBeGreaterThan(finalBashHeader + 2);
-    expect(lines.filter((line) => line.includes("↳ result"))).toHaveLength(2);
+    // Each result paints once, directly under the call that produced it: badge row,
+    // then the output.
+    expect(lines[finalBashHeader + 1]).toContain("SLOW");
+    expect(lines[finalBashHeader + 1]).not.toContain("pi-btw");
+    expect(lines[finalReadHeader + 1]).toContain("name: pi-btw");
+    expect(finalReadHeader).toBeGreaterThan(finalBashHeader + 1);
+    expect(lines.slice(0, finalReadHeader).filter((line) => line.includes("name: pi-btw"))).toHaveLength(0);
+    // The badge row names the command; the result row is the one carrying "SLOW" alone.
+    expect(lines.filter((line) => line.includes("SLOW") && !line.includes("echo"))).toHaveLength(1);
     expect(lines.some((line) => line.includes("↳ running"))).toBe(false);
+  });
+
+  it("caps a huge tool result the way the main session does and labels it", async () => {
+    // pi's built-in tools cap tool output at 2000 lines / 50KB; extension and MCP results
+    // arrive uncapped, and the overlay applies the same helper as the fallback.
+    // Worded as the main session words it, so it cannot read as the fold marker.
+    const harness = createHarness([]);
+    const huge = Array.from({ length: 3000 }, (_, i) => `LINE-${i + 1}`).join("\n");
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-big", toolName: "bash", args: { command: "seq 3000" } };
+      yield {
+        type: "tool_execution_end" as const,
+        toolCallId: "call-big",
+        toolName: "bash",
+        result: { content: [{ type: "text", text: huge }] },
+      };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const transcript = transcriptText(overlay);
+    // The header says the cap fired; the note itself is the last line of the body, so
+    // the folded preview does not reach it.
+    expect(transcript).toContain("↳ truncated");
+    expect(transcript).toContain("LINE-1");
+
+    // The cutoff is real, not just unrendered: the stored entry holds 2000 lines.
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    expect(stored?.content).toContain("LINE-2000");
+    expect(stored?.content).not.toContain("LINE-2001");
+    expect(stored?.content).toContain("[Showing lines 1-2000 of 3000]");
+
+    // Expanded, the note is what the reader sees at the end of the kept output.
+    (overlay as any).collapse.tool.toggleDefault();
+    (overlay as any).refresh();
+    const expanded = transcriptText(overlay);
+    expect(expanded).toContain("[Showing lines 1-2000 of 3000]");
+    expect(expanded).not.toContain("LINE-2001");
+  });
+
+  it("applies the main session's byte cap too, not just the line cap", async () => {
+    // A few very long lines hit 50KB long before 2000 lines; whichever comes first
+    // wins, exactly as in core/tools/truncate.ts.
+    const harness = createHarness([]);
+    const wide = Array.from({ length: 100 }, (_, i) => `${"x".repeat(1000)}-${i}`).join("\n");
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-wide", toolName: "bash", args: { command: "seq" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-wide", toolName: "bash", result: { content: [{ type: "text", text: wide }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    // The note names bytes, not lines, because bytes were what ran out first.
+    expect(stored?.content).toMatch(/\[Showing \d+\.\dKB of \d+\.\dKB\]/u);
+    expect(Buffer.byteLength(stored?.content ?? "", "utf-8")).toBeLessThan(60 * 1024);
+  });
+
+  it("labels a failed result the cap fired on with both words", async () => {
+    // A failure over the line cap carries both words.
+    const harness = createHarness([]);
+    const huge = Array.from({ length: 3000 }, (_, i) => `LINE-${i + 1}`).join("\n");
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-failed", toolName: "bash", args: { command: "seq 3000" } };
+      yield {
+        type: "tool_execution_end" as const,
+        toolCallId: "call-failed",
+        toolName: "bash",
+        isError: true,
+        result: { content: [{ type: "text", text: huge }] },
+      };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.isError).toBe(true);
+    expect(stored?.truncated).toBe(true);
+    expect(transcriptText(overlay)).toContain("↳ error · truncated");
+  });
+
+  it("leaves a result the main session already capped alone, note included", async () => {
+    // The main session hands over 2000 kept lines plus a blank line and its own note.
+    // Re-capping that 2002-row text would drop the note - and the full-output path in
+    // it - and flag a truncation that already happened upstream.
+    const harness = createHarness([]);
+    const kept = Array.from({ length: 2000 }, (_, i) => `LINE-${i + 8001}`).join("\n");
+    const asDelivered = `${kept}\n\n[Showing lines 8001-10000 of 10000. Full output: /tmp/btw-full.log]`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-capped", toolName: "bash", args: { command: "seq 10000" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-capped", toolName: "bash", result: { content: [{ type: "text", text: asDelivered }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(false);
+    expect(stored?.content).toContain("Full output: /tmp/btw-full.log");
+    // Its own note is not stamped on top of the main session's.
+    expect(stored?.content).not.toContain("[Showing lines 1-");
+  });
+
+  it("spares the main session's note even when bash appends an exit status after it", async () => {
+    const harness = createHarness([]);
+    const kept = Array.from({ length: 2000 }, (_, i) => `LINE-${i + 8001}`).join("\n");
+    const asDelivered = `${kept}\n\n[Showing lines 8001-10000 of 10000. Full output: /tmp/btw-full.log]\n\nCommand exited with code 1`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-failed", toolName: "bash", args: { command: "npm test" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-failed", toolName: "bash", result: { content: [{ type: "text", text: asDelivered }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(false);
+    expect(stored?.content).toContain("Full output: /tmp/btw-full.log");
+    expect(stored?.content).toContain("Command exited with code 1");
+  });
+
+  it("keeps a body line that only mentions the note wording inside the capped text", async () => {
+    // The note has to start a line, or this line is peeled off and re-stuck below the
+    // overlay's own note instead of being cut where it stood.
+    const harness = createHarness([]);
+    const kept = Array.from({ length: 2000 }, (_, i) => `LINE-${i + 1}`);
+    const asDelivered = `${kept.join("\n")}
+dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full output: /tmp/btw-full.log]"; // MENTIONED`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-mention", toolName: "bash", args: { command: "rg Showing dist" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-mention", toolName: "bash", result: { content: [{ type: "text", text: asDelivered }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    expect(stored?.content).toContain("LINE-2000");
+    expect(stored?.content).not.toContain("MENTIONED");
+    expect(stored?.content.split("\n").at(-1)).toBe("[Showing lines 1-2000 of 2001]");
+  });
+
+  it("joins its own note to the main session's with a single newline", async () => {
+    const harness = createHarness([]);
+    const kept = Array.from({ length: 2001 }, (_, i) => `LINE-${i + 1}`).join("\n");
+    const asDelivered = `${kept}\n\n[Showing lines 1-2001 of 9999. Full output: /tmp/btw-full.log]`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-doubled", toolName: "mcp_tool", args: { q: "all" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-doubled", toolName: "mcp_tool", result: { content: [{ type: "text", text: asDelivered }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    expect(stored?.content).toContain("[Showing lines 1-2000 of 2001]\n[Showing lines 1-2001 of 9999. Full output: /tmp/btw-full.log]");
+    expect(stored?.content).not.toContain("]\n\n\n[");
+  });
+
+  it("keeps a character-boundary prefix when a single line alone exceeds the byte cap", async () => {
+    const harness = createHarness([]);
+    // "é" is 2 bytes in UTF-8.
+    const huge = `${"é".repeat(30 * 1024)} TAIL`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-line", toolName: "bash", args: { command: "cat huge.min.js" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-line", toolName: "bash", result: { content: [{ type: "text", text: huge }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    const [keptLine, note] = stored?.content.split("\n") ?? [];
+    expect(keptLine?.startsWith("éé")).toBe(true);
+    expect(keptLine?.isWellFormed()).toBe(true);
+    expect(keptLine).not.toContain("TAIL");
+    expect(note).toMatch(/^\[Showing [1-9]\d*\.\dKB of \d+\.\dKB\]$/u);
+    expect(Buffer.byteLength(keptLine ?? "", "utf-8")).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
+  });
+
+  it("drops a partial escape sequence at the byte cap instead of storing it as text", async () => {
+    // The cap lands two bytes into `\x1b[0m`, inside the escape sequence.
+    const harness = createHarness([]);
+    const huge = `${"x".repeat(DEFAULT_MAX_BYTES - 2)}\x1b[0m TAIL`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-escape", toolName: "bash", args: { command: "cat coloured.min.js" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-escape", toolName: "bash", result: { content: [{ type: "text", text: huge }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    const [keptLine] = stored?.content.split("\n") ?? [];
+    expect(keptLine).toBe("x".repeat(DEFAULT_MAX_BYTES - 2));
+  });
+
+  it("keeps the running marker while a tool streams its partial output", async () => {
+    const harness = createHarness();
+    let release!: () => void;
+    let releaseUpdate!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const updateGate = new Promise<void>((resolve) => { releaseUpdate = resolve; });
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "c", toolName: "bash", args: { command: "slow" } };
+      await updateGate;
+      yield { type: "tool_execution_update" as const, toolCallId: "c", toolName: "bash", partialResult: { content: [{ type: "text", text: "PART-ONE\nPART-TWO" }] } };
+      await blocked;
+      yield { type: "tool_execution_end" as const, toolCallId: "c", toolName: "bash", result: { content: [{ type: "text", text: "PART-ONE\nPART-TWO\nPART-THREE" }] } };
+      yield { type: "done" as const, message: makeAssistantMessage("ok") };
+    });
+
+    await harness.runSessionStart();
+    const pending = harness.command("btw", "go");
+    await flushAsyncWork();
+
+    const overlay = harness.latestOverlayComponent();
+    expect(transcriptText(overlay)).toContain("↳ running…");
+
+    const requestRender = (overlay as any).tui.requestRender as { mock: { calls: unknown[] } };
+    const rendersBeforeUpdate = requestRender.mock.calls.length;
+    releaseUpdate();
+    for (let i = 0; i < 5; i++) {
+      await flushAsyncWork();
+    }
+
+    // Nothing else fires between an update and the tool's end.
+    expect(requestRender.mock.calls.length).toBeGreaterThan(rendersBeforeUpdate);
+    const streaming = transcriptText(overlay);
+    expect(streaming).toContain("↳ running…");
+    expect(streaming).toContain("PART-ONE");
+    expect(streaming).toContain("PART-TWO");
+    expect(streaming).not.toContain("PART-THREE");
+
+    release();
+    await pending;
+    await settleBtwTurn();
+
+    const finished = transcriptText(harness.latestOverlayComponent());
+    expect(finished).not.toContain("↳ running…");
+    expect(finished).toContain("PART-THREE");
+  });
+
+  it("keeps thinking visible on a Pi that has no getSettings", async () => {
+    // pi added getSettings in 0.99.0; the peer floor is 0.85.1, where reading it is
+    // neither typed nor callable. The overlay still has to open, and the thinking
+    // visibility path has to resolve to "not hidden" - which is what this overlay
+    // did before it could follow the main thread's setting at all.
+    const harness = createHarness([]);
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "thinking_delta" as const, delta: "Inspecting package.json" };
+      yield { type: "text_delta" as const, delta: "The package is pi-btw." };
+      yield {
+        type: "done" as const,
+        message: {
+          ...makeAssistantMessage("The package is pi-btw."),
+          content: buildAssistantContent("Inspecting package.json", "The package is pi-btw."),
+        },
+      };
+    });
+
+    await harness.runSessionStart();
+    delete (harness.api as any).getSettings;
+
+    await harness.command("btw", "what is this package?");
+
+    const overlay = harness.latestOverlayComponent();
+    // transcriptText() refreshes, so the assertion covers the real read: a rebuild
+    // asks effectiveThinkingHidden, which asks the missing setting.
+    const transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+  });
+
+  it("collapses thinking entries in the overlay when the main thread hides thinking blocks", async () => {
+    const harness = createHarness([], {
+      keybindingMatches: (_data: string, id: string) => id === "app.thinking.toggle",
+      theme: {
+        fg: (name: string, text: string) => `<fg:${name}>${text}</fg:${name}>`,
+        bg: (name: string, text: string) => `<bg:${name}>${text}</bg:${name}>`,
+        italic: (text: string) => `<italic>${text}</italic>`,
+        bold: (text: string) => `<bold>${text}</bold>`,
+      },
+    });
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "thinking_delta" as const, delta: "Inspecting package.json" };
+      yield { type: "text_delta" as const, delta: "The package is pi-btw." };
+      yield {
+        type: "done" as const,
+        message: {
+          ...makeAssistantMessage("The package is pi-btw."),
+          content: buildAssistantContent("Inspecting package.json", "The package is pi-btw."),
+        },
+      };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "what is this package?");
+
+    const overlay = harness.latestOverlayComponent();
+
+    let transcript = transcriptText(overlay);
+    expect(transcript).toContain("<italic><fg:warning>Inspecting package.json</fg:warning></italic>");
+
+    harness.setHideThinkingBlock(true);
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
+
+    const clickAt = (y: number) => ({
+      type: "click" as const,
+      button: "left" as const,
+      x: 5,
+      y,
+      // Offset from the frame-local coords, as an inset overlay's are.
+      screenX: 15,
+      screenY: y + 2,
+      width: 80,
+      height: 24,
+      shift: false,
+      alt: false,
+      ctrl: false,
+    });
+
+    const clickThinkingRow = () => {
+      // Locate the badge row in the rendered frame instead of hardcoding the
+      // chrome offset, so a layout change cannot hide a wrong click mapping.
+      const frame = overlay.render(80);
+      const row = frame.findIndex((line: string) => line.includes("Thinking"));
+      expect(row).toBeGreaterThan(-1);
+      return overlay.handleMouse(clickAt(row));
+    };
+
+    expect(clickThinkingRow()?.handled).toBe(true);
+
+    transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+
+    expect(clickThinkingRow()?.handled).toBe(true);
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
+
+    // Overlay ctrl+t: resets per-entry clicks. The main toggle is still hidden
+    // here, so the first press expands overlay-wide; the next collapses again.
+    overlay.handleInput("\x14");
+    transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+
+    overlay.handleInput("\x14");
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
   });
 
   it("transcript inspection exposes streaming and failure state", async () => {
