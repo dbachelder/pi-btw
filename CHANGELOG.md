@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+- The overlay's hint line lists only the keys you cannot guess, so it fits an ordinary
+  terminal again. It was 98 columns wide and the frame truncates it with no ellipsis, so
+  below about 129 columns the focus toggle was cut mid-word and the width toggle and
+  `Esc` were not painted at all.
+
 ## [0.10.1] - 2026-12-14
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
@@ -14,7 +22,6 @@ Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
 ### Changed
 - The overlay no longer rebuilds a hidden copy of its transcript widgets on every streamed
   event; it paints only what is shown. Thanks @zghong! (#81)
-
 ## [0.10.0] - 2026-12-12
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
