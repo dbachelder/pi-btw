@@ -575,7 +575,7 @@ function getCustomEntries(entries: SessionEntry[], customType: string): CustomEn
 
 function transcriptText(overlay: any): string {
   overlay.refresh();
-  return overlay.transcript.children.map((child: any) => child.text).join("\n");
+  return overlay.transcriptRows.map((row: any) => row.text).join("\n");
 }
 
 function transcriptEntries(overlay: any) {

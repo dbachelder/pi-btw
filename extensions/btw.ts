@@ -1575,7 +1575,6 @@ function buildTranscriptBadge(
 export class BtwOverlayComponent extends Container implements Focusable {
   private readonly input: Input;
   private readonly handleRawInput: (data: string) => void;
-  private readonly transcript: Container;
   private readonly statusText: Text;
   private readonly modeText: Text;
   private readonly summaryText: Text;
@@ -1673,7 +1672,6 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
     this.modeText = new Text("", 1, 0);
     this.summaryText = new Text("", 1, 0);
-    this.transcript = new Container();
     this.statusText = new Text("", 1, 0);
 
     this.input = new Input();
@@ -2084,10 +2082,6 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.summaryText.setText(this.summaryTextValue);
 
     this.rebuildTranscriptLines();
-    this.transcript.clear();
-    for (const row of this.transcriptRows) {
-      this.transcript.addChild(new Text(row.text, 1, 0));
-    }
 
     const status = this.getStatus() ?? "Ready. Enter submits; Escape dismisses without clearing.";
     this.statusTextValue = status;
