@@ -573,6 +573,23 @@ function getCustomEntries(entries: SessionEntry[], customType: string): CustomEn
   return entries.filter((entry): entry is CustomEntry => entry.type === "custom" && entry.customType === customType);
 }
 
+// The raw strings render() paints; paintedFrame() below shows the final frame.
+function modeText(overlay: any): string {
+  return overlay["modeTextValue"];
+}
+
+function summaryText(overlay: any): string {
+  return overlay["summaryTextValue"];
+}
+
+function statusText(overlay: any): string {
+  return overlay["statusTextValue"];
+}
+
+function hintsText(overlay: any): string {
+  return overlay["hintsTextValue"];
+}
+
 function transcriptText(overlay: any): string {
   overlay.refresh();
   return overlay.transcriptRows.map((row: any) => row.text).join("\n");
@@ -1211,7 +1228,7 @@ describe("btw runtime behavior", () => {
     expect(subSessionRecords[0].options.customTools).toBe(workspace.tools);
     expect(subSessionRecords[0].options.tools).toEqual(["read", "grep", "find", "ls"]);
     expect(readBtwExtensionSourcesMock).not.toHaveBeenCalled();
-    expect(harness.latestOverlayComponent()["modeText"].text).toContain(workspace.label);
+    expect(modeText(harness.latestOverlayComponent())).toContain(workspace.label);
     expect(subSessionRecords[0].options.resourceLoader.getAppendSystemPrompt().join(" ")).toContain(workspace.label);
     await harness.command("btw:clear");
     expect(workspace.dispose).toHaveBeenCalledTimes(1);
@@ -1225,7 +1242,7 @@ describe("btw runtime behavior", () => {
     workspace.assertCurrent.mockImplementation(() => { throw new Error("Parent SSH workspace changed. Run /btw:clear."); });
     await harness.command("btw", "must not submit");
     expect(subSessionRecords[0].session.prompt).toHaveBeenCalledTimes(1);
-    expect(harness.latestOverlayComponent()["statusText"].text).toContain("/btw:clear");
+    expect(statusText(harness.latestOverlayComponent())).toContain("/btw:clear");
   });
 
   it("does not create a local child after remote connection failure", async () => {
@@ -1789,7 +1806,7 @@ describe("btw runtime behavior", () => {
     expect(record.session.prompt).toHaveBeenCalledWith("read-only question", { source: "extension" });
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("read-only");
+    expect(modeText(overlay)).toContain("read-only");
     expect(getCustomEntries(harness.entries, "btw-thread-reset").at(-1)?.data).toMatchObject({ mode: "readonly" });
   });
 
@@ -1864,7 +1881,7 @@ describe("btw runtime behavior", () => {
     expect(records[3].session.dispose).not.toHaveBeenCalled();
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("BTW tangent");
+    expect(modeText(overlay)).toContain("BTW tangent");
     const resets = getCustomEntries(harness.entries, "btw-thread-reset");
     expect(resets.map((entry) => (entry.data as any)?.mode)).toEqual(["readonly", "contextual", "tangent"]);
   });
@@ -1883,7 +1900,7 @@ describe("btw runtime behavior", () => {
     await restoredHarness.command("btw:ask", "");
 
     const overlay = restoredHarness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("read-only");
+    expect(modeText(overlay)).toContain("read-only");
     expect(transcriptText(overlay)).toContain("You  read-only question");
     expect(createAgentSessionMock.mock.calls.at(-1)?.[0].tools).toEqual(["read", "grep", "find", "ls"]);
     expect(getCustomEntries(restoredHarness.entries, "btw-thread-reset")).toHaveLength(1);
@@ -1916,7 +1933,7 @@ describe("btw runtime behavior", () => {
 
     expect(harness.overlays).toHaveLength(1);
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("read-only");
+    expect(modeText(overlay)).toContain("read-only");
     expect(createAgentSessionMock.mock.calls.at(-1)?.[0].tools).toEqual(["read", "grep", "find", "ls"]);
     const resets = getCustomEntries(harness.entries, "btw-thread-reset");
     expect(resets).toHaveLength(1);
@@ -1940,7 +1957,7 @@ describe("btw runtime behavior", () => {
     expect(resets).toHaveLength(1);
     expect(resets.at(-1)?.data).toMatchObject({ mode: "readonly" });
     expect(subSessionRecords.at(-1)?.options.tools).toEqual(["read", "grep", "find", "ls"]);
-    expect(overlay["modeText"].text).toContain("read-only");
+    expect(modeText(overlay)).toContain("read-only");
     const transcript = transcriptText(overlay);
     expect(transcript).toContain("You  read-only follow-up");
     expect(transcript).not.toContain("You  first question");
@@ -1955,7 +1972,7 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
     expect([...subSessionRecords.at(-1)!.options.tools].sort()).toEqual(["bash", "edit", "read", "write"]);
     expect(subSessionRecords.at(-1)?.session.prompt).toHaveBeenLastCalledWith("contextual follow-up", { source: "extension" });
-    expect(overlay["modeText"].text).not.toContain("read-only");
+    expect(modeText(overlay)).not.toContain("read-only");
   });
 
   it("preserves BTW overlay recoverability after agent prompt failure", async () => {
@@ -1977,7 +1994,7 @@ describe("btw runtime behavior", () => {
     await harness.command("btw", "broken question");
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay.statusText.text).toContain("Request failed. Thread preserved for retry or follow-up.");
+    expect(statusText(overlay)).toContain("Request failed. Thread preserved for retry or follow-up.");
     expect(transcriptText(overlay)).toContain("❌ Sub-session prompt exploded");
     expect(harness.notifications.at(-1)).toEqual({
       message: "Sub-session prompt exploded",
@@ -1990,7 +2007,7 @@ describe("btw runtime behavior", () => {
 
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(transcriptText(overlay)).toContain("Recovered answer");
-    expect(overlay.statusText.text).toContain("Ready for a follow-up. Hidden BTW thread updated.");
+    expect(statusText(overlay)).toContain("Ready for a follow-up. Hidden BTW thread updated.");
   });
 
   it("subscribes to the BTW sub-session as soon as the overlay opens", async () => {
@@ -2065,7 +2082,7 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay.statusText.text).toContain("running tool: read");
+    expect(statusText(overlay)).toContain("running tool: read");
     expect(transcriptText(overlay)).toContain("↳ running…");
 
     const firstRecord = subSessionRecords[0];
@@ -2081,7 +2098,7 @@ describe("btw runtime behavior", () => {
     expect(firstRecord.session.dispose).not.toHaveBeenCalled();
     expect(firstRecord.getListenerCount()).toBe(1);
     expect(harness.overlayHandles.at(-1)?.hideCalls).toBe(0);
-    expect(overlay.statusText.text).toContain("Press Esc again to dismiss");
+    expect(statusText(overlay)).toContain("Press Esc again to dismiss");
 
     // The aborted request settles without persisting a completed exchange, while
     // its partial user/tool transcript remains readable.
@@ -2135,7 +2152,7 @@ describe("btw runtime behavior", () => {
       text: "Partial answer",
       streaming: false,
     });
-    expect(overlay.summaryText.text).toContain("0 exchanges");
+    expect(summaryText(overlay)).toContain("0 exchanges");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
   });
 
@@ -2241,7 +2258,7 @@ describe("btw runtime behavior", () => {
     overlay.input.onEscape?.();
     await flushAsyncWork();
     expect(record.getIsStreaming()).toBe(true);
-    expect(overlay.statusText.text).toContain("Aborting");
+    expect(statusText(overlay)).toContain("Aborting");
 
     overlay.input.onEscape?.();
     await flushAsyncWork();
@@ -2373,7 +2390,7 @@ describe("btw runtime behavior", () => {
 
     const record = subSessionRecords[0];
     expect(record.getIsStreaming()).toBe(true);
-    expect(overlay.statusText.text).toContain("running tool: read");
+    expect(statusText(overlay)).toContain("running tool: read");
     expect(harness.baseCtx.isIdle()).toBe(true);
 
     const mainTurn = harness.startMainSessionInput("continue the main task");
@@ -2389,7 +2406,7 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
 
     expect(record.getIsStreaming()).toBe(false);
-    expect(overlay.statusText.text).toContain("Ready for a follow-up");
+    expect(statusText(overlay)).toContain("Ready for a follow-up");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(transcriptText(overlay)).toContain("Long-running answer");
 
@@ -2468,7 +2485,7 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("You  first question");
     expect(transcript).toContain("Assistant");
     expect(transcript).toContain("First answer");
-    expect(reopened.statusText.text).toContain("Ready for a follow-up");
+    expect(statusText(reopened)).toContain("Ready for a follow-up");
   });
 
   it("supports an in-place follow-up and preserves both turns in one thread", async () => {
@@ -2492,7 +2509,7 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("First answer");
     expect(transcript).toContain("You  follow-up question");
     expect(transcript).toContain("Second answer");
-    expect(overlay.statusText.text).toContain("Ready for a follow-up");
+    expect(statusText(overlay)).toContain("Ready for a follow-up");
   });
 
   it("maps turn, tool, thinking, and assistant events into transcript entries", async () => {
@@ -3105,7 +3122,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
       text: "❌ Sub-session prompt exploded",
       streaming: false,
     });
-    expect(overlay.statusText.text).toContain("Request failed. Thread preserved for retry or follow-up.");
+    expect(statusText(overlay)).toContain("Request failed. Thread preserved for retry or follow-up.");
   });
 
   it("updates assistant transcript text incrementally while the BTW response streams", async () => {
@@ -3122,7 +3139,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
       text: "Partial",
       streaming: true,
     });
-    expect(overlay.statusText.text).toContain("streaming");
+    expect(statusText(overlay)).toContain("streaming");
 
     blocking.release();
     await pendingCommand;
@@ -3131,7 +3148,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
       text: "Partial answer",
       streaming: false,
     });
-    expect(overlay.statusText.text).toContain("Ready for a follow-up");
+    expect(statusText(overlay)).toContain("Ready for a follow-up");
   });
 
   it("clears the modal composer after a follow-up is submitted", async () => {
@@ -3245,7 +3262,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.statusText.text).toContain("No credentials available for test-provider/test-model.");
+    expect(statusText(overlay)).toContain("No credentials available for test-provider/test-model.");
     expect(harness.notifications.at(-1)).toEqual({
       message: "No credentials available for test-provider/test-model.",
       type: "error",
@@ -3354,7 +3371,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
 
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.hintsText.text).toContain("Alt+w width");
+    expect(hintsText(overlay)).toContain("Alt+w width");
   });
 
   it("toggles the overlay between window and full-width layouts on Alt+w, preserving the draft", async () => {
@@ -3377,7 +3394,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     });
     const fullOverlay = harness.latestOverlayComponent();
     expect(fullOverlay.getDraft()).toBe("kept draft");
-    expect(fullOverlay.statusText.text).toContain("Full-width mode");
+    expect(statusText(fullOverlay)).toContain("Full-width mode");
 
     // Alt+w again restores the framed window layout.
     await harness.shortcut("alt+w");
@@ -3389,7 +3406,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     });
     const windowOverlay = harness.latestOverlayComponent();
     expect(windowOverlay.getDraft()).toBe("kept draft");
-    expect(windowOverlay.statusText.text).toContain("Window mode");
+    expect(statusText(windowOverlay)).toContain("Window mode");
   });
 
   it("keeps the box frame in window mode but drops all border glyphs in full-width mode", async () => {
@@ -3486,7 +3503,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(overlay.focused).toBe(true);
 
     overlay.refresh();
-    expect(overlay.hintsText.text).toContain("Super+/");
+    expect(hintsText(overlay)).toContain("Super+/");
   });
 
   it("marks the overlay input focused when BTW opens so the cursor stays in the composer", async () => {
@@ -3634,7 +3651,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     const overlay = harness.latestOverlayComponent();
     const transcript = transcriptText(overlay);
     expect(transcript).toContain("No BTW thread yet. Ask a side question to start one.");
-    expect(overlay.statusText.text).toContain("Started a fresh BTW thread.");
+    expect(statusText(overlay)).toContain("Started a fresh BTW thread.");
   });
 
   it("switching between /btw:tangent and /btw appends reset markers and tangent requests omit inherited main-session conversation", async () => {
@@ -3745,7 +3762,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     const overlay = harness.latestOverlayComponent();
     const overlayHandle = harness.overlayHandles.at(-1);
     const activeRecord = subSessionRecords[0];
-    expect(overlay.statusText.text).toContain("running tool: read");
+    expect(statusText(overlay)).toContain("running tool: read");
     expect(activeRecord.getIsStreaming()).toBe(true);
 
     await harness.command("btw:clear", "");
@@ -3783,7 +3800,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
       const transcript = transcriptText(overlay);
       expect(transcript).toContain("You  restored q");
       expect(transcript).toContain("restored a");
-      expect(overlay['modeText'].text).toContain("BTW tangent");
+      expect(modeText(overlay)).toContain("BTW tangent");
     }
   });
 
@@ -3863,7 +3880,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(record.session.abort).not.toHaveBeenCalled();
     expect(record.getListenerCount()).toBe(1);
     expect(overlayHandle?.isHidden()).toBe(false);
-    expect(overlay.statusText.text).toContain("Ready. Enter submits; Escape dismisses without clearing.");
+    expect(statusText(overlay)).toContain("Ready. Enter submits; Escape dismisses without clearing.");
     expect(transcriptText(overlay)).toContain("No BTW thread yet. Ask a side question to start one.");
     expect(harness.notifications.at(-1)).toEqual({
       message: "No BTW thread to inject.",
@@ -3987,7 +4004,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(record.session.compact).toHaveBeenCalledWith("keep the decisions");
     expect(record.session.dispose).not.toHaveBeenCalled();
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
-    expect(overlay.statusText.text).toContain("Compacted the BTW session context. Hidden thread preserved.");
+    expect(statusText(overlay)).toContain("Compacted the BTW session context. Hidden thread preserved.");
     expect(harness.notifications.at(-1)).toEqual({
       message: "Compacted the BTW session context. Hidden thread preserved.",
       type: "info",
@@ -4030,7 +4047,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     await harness.command("btw:compact", "");
 
     expect(harness.notifications.at(-1)).toEqual({ message: "compaction exploded", type: "error" });
-    expect(harness.latestOverlayComponent().statusText.text).toContain("Compaction failed. Thread preserved.");
+    expect(statusText(harness.latestOverlayComponent())).toContain("Compaction failed. Thread preserved.");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(record.session.dispose).not.toHaveBeenCalled();
 
@@ -4063,7 +4080,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
       message: "The BTW thread is too small to compact. Thread preserved.",
       type: "warning",
     });
-    expect(harness.latestOverlayComponent().statusText.text).toContain(
+    expect(statusText(harness.latestOverlayComponent())).toContain(
       "The BTW thread is too small to compact. Thread preserved.",
     );
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
@@ -4085,7 +4102,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
       message: "This BTW thread is already compacted.",
       type: "warning",
     });
-    expect(harness.latestOverlayComponent().statusText.text).toContain("This BTW thread is already compacted.");
+    expect(statusText(harness.latestOverlayComponent())).toContain("This BTW thread is already compacted.");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(record.session.dispose).not.toHaveBeenCalled();
   });
@@ -4424,7 +4441,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
 
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.statusText.text).toContain("Summarize failed. Thread preserved for retry or injection.");
+    expect(statusText(overlay)).toContain("Summarize failed. Thread preserved for retry or injection.");
     expect(transcriptText(overlay)).toContain("You  first question");
     expect(transcriptText(overlay)).toContain("First answer");
     expect(harness.notifications.at(-1)).toEqual({
@@ -4455,7 +4472,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(transcript).not.toContain("First answer");
     expect(transcript).toContain("You  replacement question");
     expect(transcript).toContain("Replacement answer");
-    expect(overlay['modeText'].text).toContain("BTW");
+    expect(modeText(overlay)).toContain("BTW");
   });
 
   it("in-modal /btw:tangent reuses command semantics by switching modes and dropping inherited main-session context", async () => {
@@ -4491,7 +4508,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(transcript).toContain("You  tangent start");
     expect(transcript).toContain("default:tangent start");
     expect(transcript).not.toContain("You  contextual start");
-    expect(overlay['modeText'].text).toContain("BTW tangent");
+    expect(modeText(overlay)).toContain("BTW tangent");
   });
 
   it("in-modal /btw:inject reuses command semantics by handing off to the main session and dismissing the overlay", async () => {
@@ -4542,7 +4559,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(resetCountBefore);
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(2);
     expect(harness.notifications.some((entry) => entry.message.includes("Unsupported slash input in BTW"))).toBe(false);
-    expect(overlay.statusText.text).toContain("Ready for a follow-up");
+    expect(statusText(overlay)).toContain("Ready for a follow-up");
     expect(transcriptText(overlay)).toContain("You  /plan do something else");
     expect(transcriptText(overlay)).toContain("Slash answer");
   });
@@ -4574,7 +4591,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(0);
     expect(harness.sentUserMessages).toHaveLength(0);
-    expect(overlay.statusText.text).toContain("Request failed. Thread preserved for retry or follow-up.");
+    expect(statusText(overlay)).toContain("Request failed. Thread preserved for retry or follow-up.");
     expect(transcriptText(overlay)).toContain("You  first question");
     expect(transcriptText(overlay)).toContain("First answer");
     expect(transcriptText(overlay)).toContain("You  /plan fail loudly");

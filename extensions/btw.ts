@@ -1575,10 +1575,6 @@ function buildTranscriptBadge(
 export class BtwOverlayComponent extends Container implements Focusable {
   private readonly input: Input;
   private readonly handleRawInput: (data: string) => void;
-  private readonly statusText: Text;
-  private readonly modeText: Text;
-  private readonly summaryText: Text;
-  private readonly hintsText: Text;
   private readonly readTranscriptEntries: () => BtwTranscript;
   private readonly getStatus: () => string | null;
   private readonly getMode: () => BtwThreadMode;
@@ -1670,10 +1666,6 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.onUnfocusCallback = onUnfocus;
     this.onToggleWidthCallback = onToggleWidth;
 
-    this.modeText = new Text("", 1, 0);
-    this.summaryText = new Text("", 1, 0);
-    this.statusText = new Text("", 1, 0);
-
     this.input = new Input();
     this.input.onSubmit = (value) => {
       this.followTranscript = true;
@@ -1682,8 +1674,6 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.input.onEscape = () => {
       this.onDismissCallback();
     };
-
-    this.hintsText = new Text("", 1, 0);
 
     if (this.managesMouseReporting) {
       this.tui.terminal?.write?.("\x1b[?1000h\x1b[?1006h");
@@ -2074,20 +2064,16 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
   refresh(): void {
     this.modeTextValue = `${getOverlayTitle(this.getMode())} · ${this.getWorkspaceLabel()} · hidden thread preserved`;
-    this.modeText.setText(this.modeTextValue);
     const entries = this.readTranscriptEntries();
     const exchanges = getCompletedExchangeCount(entries);
     const active = hasStreamingTranscriptEntry(entries) ? " · streaming" : " · idle";
     this.summaryTextValue = `${exchanges} exchange${exchanges === 1 ? "" : "s"}${active}`;
-    this.summaryText.setText(this.summaryTextValue);
 
     this.rebuildTranscriptLines();
 
     const status = this.getStatus() ?? "Ready. Enter submits; Escape dismisses without clearing.";
     this.statusTextValue = status;
-    this.statusText.setText(this.statusTextValue);
     this.hintsTextValue = `↑↓ select/scroll · Tab complete · Enter · ${BTW_FOCUS_SHORTCUTS_LABEL} focus · Alt+w width · Esc`;
-    this.hintsText.setText(this.hintsTextValue);
     this.tui.requestRender();
   }
 }
