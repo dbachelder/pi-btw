@@ -590,9 +590,14 @@ function hintsText(overlay: any): string {
   return overlay["hintsTextValue"];
 }
 
+/** The frame the terminal would show, so wrap/viewport bugs cannot hide. */
+function paintedFrame(overlay: any, width = 80): string {
+  return (overlay.render(width) as string[]).join("\n");
+}
+
 function transcriptText(overlay: any): string {
   overlay.refresh();
-  return overlay.transcriptRows.map((row: any) => row.text).join("\n");
+  return overlay["transcriptRows"].map((row: any) => row.text).join("\n");
 }
 
 function transcriptEntries(overlay: any) {
@@ -3556,6 +3561,50 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(secondRender[0]).toContain("┌");
     expect(secondRender.at(-1)).toContain("└");
     expect(firstRender.length).toBe(secondRender.length);
+  });
+
+  it("windows the transcript viewport onto the newest rows and reports the hidden span when scrolled back", async () => {
+    const harness = createHarness();
+    // Zero-padded so no label is a prefix of another.
+    const answer = Array.from(
+      { length: 40 },
+      (_, index) => `answer line ${String(index + 1).padStart(2, "0")}`,
+    ).join("\n\n");
+    promptStreamMock.mockImplementationOnce(() => streamAnswer(answer));
+
+    await harness.runSessionStart();
+    await harness.command("btw", "first question");
+
+    const overlay = harness.latestOverlayComponent();
+    const frame = () => paintedFrame(overlay);
+
+    // Tail-following by default: only rows hidden above.
+    expect(frame()).toContain("answer line 40");
+    expect(frame()).not.toContain("answer line 01");
+    expect(frame()).toMatch(/↑\d+ ↓0/);
+
+    // Scrolled to the top (scrollTranscript clamps): only rows hidden below.
+    for (let i = 0; i < 200; i++) overlay.handleInput("\x1b[A");
+    const scrolled = frame();
+    expect(scrolled).toContain("answer line 01");
+    expect(scrolled).not.toContain("answer line 40");
+    expect(scrolled).toMatch(/↑0 ↓[1-9]/);
+
+    // Scrolling past the bottom re-arms tail following: later rows are followed without
+    // a keypress. Emitted directly, since onSubmit re-arms it on its own.
+    for (let i = 0; i < 400; i++) overlay.handleInput("\x1b[B");
+    expect(frame()).toContain("answer line 40");
+    expect(frame()).toMatch(/↑\d+ ↓0/);
+    const record = subSessionRecords[0];
+    const tailMessage = makeAssistantMessage("tail line after re-arm");
+    record.emit({ type: "turn_start" });
+    record.emit({ type: "message_start", message: tailMessage });
+    record.emit({ type: "message_end", message: tailMessage });
+    record.emit({ type: "turn_end", message: tailMessage, toolResults: [] });
+    overlay.refresh();
+    expect(frame()).toContain("tail line after re-arm");
+    expect(frame()).not.toContain("answer line 01");
+    expect(frame()).toMatch(/↑\d+ ↓0/);
   });
 
   it("keeps the BTW modal at a fixed reading height, uses one frame color, and preserves stacked body indentation", async () => {
