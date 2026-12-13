@@ -8,6 +8,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import btwExtension, {
   describeFocusShortcuts,
   explainProviderOwnershipError,
+  formatToolPreview,
   isValidFocusShortcut,
   resolveBtwFocusShortcuts,
 } from "../extensions/btw";
@@ -929,6 +930,25 @@ describe("explainProviderOwnershipError", () => {
     expect(explainProviderOwnershipError(cursor)).toContain(cursor);
     expect(explainProviderOwnershipError(cursor)).toContain('"providerExtensions"');
     expect(explainProviderOwnershipError("429 rate limited")).toBe("429 rate limited");
+  });
+});
+
+describe("formatToolPreview", () => {
+  // The row folds the backslash JSON doubles; a real line break then reads like a literal `\n`.
+  it.each<[string, unknown, string]>([
+    ["literal backslash-n", { command: "printf 'boom\\n' >&2" }, '{"command":"printf \'boom\\n\' >&2"}'],
+    ["real line break", { command: "printf 'boom\n' >&2; exit 7" }, '{"command":"printf \'boom\\n\' >&2; exit 7"}'],
+    ["odd backslash run", { command: "printf 'a\\\\\\n'" }, '{"command":"printf \'a\\\\\\n\'"}'],
+    ["trailing backslash", { command: "C:\\" }, '{"command":"C:\\"}'],
+    // Right before a character JSON escapes, a literal backslash stays attached to it.
+    ["backslash then line break", { command: "a\\\nb" }, '{"command":"a\\\\nb"}'],
+    ["escaped quote", { command: "echo \\\"hi\\\"" }, '{"command":"echo \\\\"hi\\\\""}'],
+    ["extra fields", { command: "ls -la", timeout: 30 }, '{"command":"ls -la","timeout":30}'],
+    ["single path", { path: "package.json" }, "package.json"],
+    ["path short-circuit", { path: "C:\\src", offset: 1 }, "C:\\src"],
+    ["control character", { command: "echo \u001b[31mred" }, '{"command":"echo \\u001b[31mred"}'],
+  ])("collapses only the backslash JSON adds, keeps JSON's own escapes and the path short-circuit: %s", (_name, args, expected) => {
+    expect(formatToolPreview(args)).toBe(expected);
   });
 });
 
