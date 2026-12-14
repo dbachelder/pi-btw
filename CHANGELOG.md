@@ -2,11 +2,18 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.10.1] - 2026-12-14
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
 
 ### Fixed
 - A tool call row no longer doubles a backslash in the model's arguments (except right before a
   quote or control character). A real line break still reads as a literal `\n`.
+  Thanks @zghong for the report and the fix! (#80, fixes #79)
+
+### Changed
+- The overlay no longer rebuilds a hidden copy of its transcript widgets on every streamed
+  event; it paints only what is shown. Thanks @zghong! (#81)
 
 ## [0.10.0] - 2026-12-12
 
