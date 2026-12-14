@@ -5,10 +5,17 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Fixed
-- The overlay's hint line lists only the keys you cannot guess, so it fits an ordinary
-  terminal again. It was 98 columns wide and the frame truncates it with no ellipsis, so
-  below about 129 columns the focus toggle was cut mid-word and the width toggle and
+- The overlay's hint line fits an ordinary terminal again: it was 98 columns wide and the
+  frame truncates it with no ellipsis, so below about 129 columns the width toggle and
   `Esc` were not painted at all.
+
+### Added
+- `PI_BTW_WIDTH_KEYS` remaps the width toggle (`Alt+w`) the way `PI_BTW_FOCUS_KEYS`
+  remaps focus. Each takes a single key identifier and replaces the default entirely.
+
+### Changed
+- The focus toggle registers `Alt+/` alone; the `Super+/` and `Ctrl+Alt+w` fallbacks are
+  gone, and `PI_BTW_FOCUS_KEYS` now takes a single key instead of a comma-separated list.
 
 ## [0.10.1] - 2026-12-14
 
