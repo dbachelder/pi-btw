@@ -620,7 +620,7 @@ function buildBtwSeedState(
   };
 }
 
-function formatToolPreview(value: unknown): string {
+export function formatToolPreview(value: unknown): string {
   if (value === undefined) {
     return "";
   }
@@ -641,7 +641,10 @@ function formatToolPreview(value: unknown): string {
     if (!preview || preview === "{}") {
       return "";
     }
-    return preview.length > 120 ? `${preview.slice(0, 117)}...` : preview;
+    // JSON doubles every real backslash; fold it back. Lossy: a real line break (kept as JSON's \n)
+    // then reads like a literal \n.
+    const text = preview.replace(/\\\\/g, "\\");
+    return text.length > 120 ? `${text.slice(0, 117)}...` : text;
   } catch {
     return "";
   }
