@@ -2234,12 +2234,14 @@ export default function (pi: ExtensionAPI) {
       overlayRuntime?.handle?.unfocus();
       overlayRuntime?.refresh?.();
     }
-    // Empty when the width toggle is disabled or its key is claimed by focus.
-    const widthLabel = getBtwPrimaryShortcutLabel("width", BTW_SHORTCUT_BINDINGS) || "the width toggle";
+    // Blank when the width toggle has no key left: never name a key that cannot fire.
+    const widthLabel = getBtwPrimaryShortcutLabel("width", BTW_SHORTCUT_BINDINGS);
+    const restoreHint = widthLabel ? ` ${widthLabel} to restore the window.` : "";
+    const expandHint = widthLabel ? ` ${widthLabel} switches to full-width for clean copy selection.` : "";
     setOverlayStatus(
       overlayWidthMode === "full"
-        ? `Full-width mode. Shift+drag now selects only the dialog. ${widthLabel} to restore the window.`
-        : `Window mode. ${widthLabel} switches to full-width for clean copy selection.`,
+        ? `Full-width mode. Shift+drag now selects only the dialog.${restoreHint}`
+        : `Window mode.${expandHint}`,
       ctx,
     );
   }
