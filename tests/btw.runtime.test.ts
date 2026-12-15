@@ -15,6 +15,12 @@ import btwExtension, {
   resolveBtwShortcutBindings,
 } from "../extensions/btw";
 
+// Bindings resolve when the extension loads, so drop any developer-shell override first.
+vi.hoisted(() => {
+  delete process.env.PI_BTW_FOCUS_KEYS;
+  delete process.env.PI_BTW_WIDTH_KEYS;
+});
+
 const {
   copyToClipboardMock,
   promptStreamMock,
@@ -3506,18 +3512,17 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(handle?.isFocused()).toBe(true);
     expect(overlay.focused).toBe(true);
 
-    // Alt+/ reaches the overlay as ESC-prefixed "/" without the Kitty protocol.
-    overlay.handleInput("\u001b/");
-
-    expect(handle?.isFocused()).toBe(false);
-    expect(handle?.isHidden()).toBe(false);
-    expect(overlay.focused).toBe(false);
-
-    await harness.shortcut("alt+/");
-
-    expect(handle?.isFocused()).toBe(true);
-    expect(handle?.isHidden()).toBe(false);
-    expect(overlay.focused).toBe(true);
+    // Alt+/ reaches the overlay as ESC + "/" without the Kitty protocol; the other two
+    // arrive as ESC + Ctrl-W and as a Kitty CSI-u sequence.
+    for (const raw of ["\u001b/", "\u001b\u0017", "\x1b[47;9u"]) {
+      expect(handle?.isFocused()).toBe(true);
+      overlay.handleInput(raw);
+      expect(handle?.isFocused()).toBe(false);
+      expect(handle?.isHidden()).toBe(false);
+      expect(overlay.focused).toBe(false);
+      await harness.shortcut("alt+/");
+      expect(handle?.isFocused()).toBe(true);
+    }
 
     await harness.shortcut("super+/");
     expect(handle?.isFocused()).toBe(false);
@@ -3527,7 +3532,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     overlay.refresh();
     expect(hintsText(overlay)).toContain("Alt+/ focus");
     expect(hintsText(overlay)).not.toContain("Super+/");
-    expect(hintsText(overlay)).not.toContain("Ctrl+Alt+W");
+    expect(hintsText(overlay)).not.toContain("Ctrl+Alt+w");
   });
 
   it("marks the overlay input focused when BTW opens so the cursor stays in the composer", async () => {
