@@ -5,21 +5,19 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Fixed
-- Modified `escape` bindings (e.g. `alt+escape`) are rejected instead of registered: pi-tui
-  can never match a modified `Esc`, so they were silent dead toggles.
-- The overlay's hint line fits an ordinary terminal again: it was 98 columns wide and the
-  frame truncates it with no ellipsis, so below about 129 columns the width toggle and
-  `Esc` were not painted at all.
+- Modified `escape` bindings (e.g. `alt+escape`) are rejected: terminals cannot report a
+  modified `Esc`, so such a key could never fire.
+- The overlay's hint line was too long for ordinary terminals and got cut with no sign, hiding
+  the width toggle and `Esc`; it now fits.
 
 ### Added
 - `PI_BTW_WIDTH_KEYS` remaps the width toggle (`Alt+w`) the way `PI_BTW_FOCUS_KEYS`
   remaps focus. Both accept comma-separated lists of key identifiers.
 
 ### Changed
-- The compact hint line leads with `Esc`, then lists each toggle's first configured key
-  in definition order.
-- Explicitly empty shortcut lists disable their action. Lists warn about and ignore
-  empty, duplicate, or invalid entries; non-empty lists without valid entries use defaults.
+- The hint line leads with `Esc` and shows each toggle's first configured key.
+- Explicitly empty shortcut lists disable their toggle; empty, duplicate, or invalid entries
+  warn and are skipped; a list with no valid entries falls back to the defaults.
 
 ## [0.10.1] - 2026-12-14
 

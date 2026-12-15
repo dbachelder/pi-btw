@@ -106,10 +106,10 @@ pi install /absolute/path/to/pi-btw
 - `Alt+w` toggles the overlay between the framed window layout (inset from the terminal edges) and a full-width layout
 - full-width mode makes terminal Shift+drag selection capture only the dialog's own text, which is handy for copying without pulling in surrounding main-screen content
 - window mode keeps the full box frame; full-width mode drops the side borders and corner glyphs (keeping only horizontal rules) so those border columns never land inside a drag selection
-- `Alt+/` toggles focus between BTW and the main editor without closing the overlay; `Super+/` and `Ctrl+Alt+W` remain available as fallbacks, while the compact hint line shows the first configured focus key
-- set `PI_BTW_FOCUS_KEYS` or `PI_BTW_WIDTH_KEYS` to remap a toggle that conflicts with your window manager or terminal; each value is a comma-separated list of pi-tui key identifiers such as `PI_BTW_FOCUS_KEYS="ctrl+/,ctrl+alt+b"` and replaces that toggle's defaults entirely
+- `Alt+/` toggles focus between BTW and the main editor without closing the overlay; `Super+/` and `Ctrl+Alt+W` work as fallbacks
+- set `PI_BTW_FOCUS_KEYS` or `PI_BTW_WIDTH_KEYS` to remap a toggle that conflicts with your window manager or terminal; each value is a comma-separated list of key identifiers such as `PI_BTW_FOCUS_KEYS="ctrl+/,ctrl+alt+b"` and replaces that toggle's defaults entirely
 - a key that both lists bind is kept for focus only; that width binding is dropped with a warning
-- identifiers combine `ctrl`, `shift`, `alt`, and `super` with a single base key (letter, digit, symbol, or named key like `enter`/`f5`); `escape` is only accepted unmodified, since terminals cannot report a modified `Esc`. Unset variables use the defaults, explicitly empty lists disable the toggle, and empty/duplicate/invalid entries produce a warning; a non-empty list with no valid entries falls back to the defaults
+- identifiers combine `ctrl`, `shift`, `alt`, and `super` with one base key (letter, digit, symbol, or named key like `enter`/`f5`); `escape` binds only unmodified. An unset variable uses the defaults, an explicitly empty one disables the toggle, empty/duplicate/invalid entries warn and are skipped, and a list with no valid entries falls back to the defaults
 - while BTW is streaming, the first `Esc` aborts the request and keeps its partial transcript visible; press `Esc` again to dismiss
 - while BTW is idle, `Esc` dismisses the overlay immediately
 - BTW now opens top-centered so the main session remains visible underneath it
