@@ -5,6 +5,8 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Fixed
+- Modified `escape` bindings (e.g. `alt+escape`) are rejected instead of registered: pi-tui
+  can never match a modified `Esc`, so they were silent dead toggles.
 - The overlay's hint line fits an ordinary terminal again: it was 98 columns wide and the
   frame truncates it with no ellipsis, so below about 129 columns the width toggle and
   `Esc` were not painted at all.

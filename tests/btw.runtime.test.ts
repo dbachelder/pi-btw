@@ -4829,6 +4829,29 @@ describe("configurable BTW shortcuts", () => {
     }
   });
 
+  it("treats differently spelled keystrokes as the same key", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Modifier order and the esc/return aliases spell one keystroke for pi-tui, so width
+      // must not keep a binding that focus already owns.
+      expect(
+        resolveBtwShortcutBindings({
+          PI_BTW_FOCUS_KEYS: "alt+ctrl+w,esc",
+          PI_BTW_WIDTH_KEYS: "ctrl+alt+w,escape,alt+x",
+        }),
+      ).toEqual({ focus: ["ctrl+alt+w", "escape"], width: ["alt+x"] });
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_WIDTH_KEYS: focus wins conflicting ctrl+alt+w, escape.",
+      );
+      expect(resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "esc,escape" })).toEqual({
+        focus: ["escape"],
+        width: ["alt+w"],
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("shows the first configured key without guessing terminal availability", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -4850,6 +4873,12 @@ describe("configurable BTW shortcuts", () => {
     expect(isValidShortcut("ctrl+ctrl+/")).toBe(false);
     expect(isValidShortcut("ctrl+")).toBe(false);
     expect(isValidShortcut("")).toBe(false);
+    // pi-tui's matchesKey() refuses any modifier on escape, so a bound "alt+escape"
+    // could never fire; the grammar rejects it instead of registering a dead key.
+    expect(isValidShortcut("escape")).toBe(true);
+    expect(isValidShortcut("alt+escape")).toBe(false);
+    expect(isValidShortcut("shift+esc")).toBe(false);
+    expect(isValidShortcut("ctrl+alt+escape")).toBe(false);
   });
 
   it("formats a shortcut for display", () => {

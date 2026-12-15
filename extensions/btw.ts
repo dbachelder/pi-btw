@@ -87,7 +87,10 @@ const BTW_SHORTCUT_SYMBOL_KEYS = new Set([
 ]);
 
 export type BtwShortcutBindings = { focus: readonly KeyId[]; width: readonly KeyId[] };
-type BtwShortcutAction = keyof BtwShortcutBindings;
+export type BtwShortcutAction = keyof BtwShortcutBindings;
+
+const BTW_SHORTCUT_MODIFIER_ORDER = ["ctrl", "shift", "alt", "super"] as const;
+const BTW_SHORTCUT_BASE_ALIASES: Record<string, string> = { esc: "escape", return: "enter" };
 
 /** Unset uses defaults; explicitly empty disables; non-empty invalid lists fall back to defaults. */
 function resolveBtwShortcuts(raw: string | undefined, name: string, defaults: readonly KeyId[]): KeyId[] {
@@ -99,16 +102,18 @@ function resolveBtwShortcuts(raw: string | undefined, name: string, defaults: re
     return [];
   }
 
-  const seen = new Set<string>();
+  const seen = new Set<KeyId>();
   const shortcuts: KeyId[] = [];
   let rejected = false;
   for (const entry of entries) {
-    if (!entry || seen.has(entry) || !isValidShortcut(entry)) {
+    // One keystroke, one binding.
+    const key = entry ? toShortcutKey(entry) : undefined;
+    if (!key || seen.has(key)) {
       rejected = true;
       continue;
     }
-    seen.add(entry);
-    shortcuts.push(entry as KeyId);
+    seen.add(key);
+    shortcuts.push(key);
   }
   if (rejected) {
     console.warn(`pi-btw: ${name}: ignored empty, duplicate, or invalid entries.`);
@@ -133,12 +138,17 @@ export function resolveBtwShortcutBindings(env: NodeJS.ProcessEnv = process.env)
 /**
  * Validate a candidate against the pi-tui KeyId grammar: zero or more distinct recognized
  * modifiers followed by exactly one base key (letter, digit, symbol, or named special key).
- * Rejects typos like "cmd+/" or "control+x".
+ * Rejects typos like "cmd+/" or "control+x", and any modifier on "escape": pi-tui's
+ * matchesKey() returns false for a modified escape before trying any terminal encoding,
+ * so binding one would register a shortcut that can never fire.
  */
 export function isValidShortcut(candidate: string): boolean {
   const segments = candidate.split("+");
   const base = segments.pop();
   if (base === undefined || !isValidShortcutBaseKey(base)) {
+    return false;
+  }
+  if (segments.length > 0 && (base === "esc" || base === "escape")) {
     return false;
   }
 
@@ -151,6 +161,15 @@ export function isValidShortcut(candidate: string): boolean {
   }
 
   return true;
+}
+
+/** Canonical KeyId for one entry: pi-tui's modifier order, aliases folded. */
+function toShortcutKey(entry: string): KeyId | undefined {
+  if (!isValidShortcut(entry)) return undefined;
+  const segments = entry.split("+");
+  const base = segments.pop() as string;
+  const modifiers = BTW_SHORTCUT_MODIFIER_ORDER.filter((modifier) => segments.includes(modifier));
+  return [...modifiers, BTW_SHORTCUT_BASE_ALIASES[base] ?? base].join("+") as KeyId;
 }
 
 function isValidShortcutBaseKey(base: string): boolean {
