@@ -6,12 +6,13 @@ import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import btwExtension, {
+  buildBtwShortcutHint,
   explainProviderOwnershipError,
   formatShortcutLabel,
   formatToolPreview,
+  getBtwPrimaryShortcutLabel,
   isValidShortcut,
-  resolveBtwFocusShortcut,
-  resolveBtwWidthShortcut,
+  resolveBtwShortcutBindings,
 } from "../extensions/btw";
 
 const {
@@ -3494,7 +3495,7 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     ]);
   });
 
-  it("toggles BTW overlay focus with Alt+/ without closing it", async () => {
+  it("toggles BTW overlay focus with every default key without closing it", async () => {
     const harness = createHarness();
 
     await harness.runSessionStart();
@@ -3518,8 +3519,15 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     expect(handle?.isHidden()).toBe(false);
     expect(overlay.focused).toBe(true);
 
+    await harness.shortcut("super+/");
+    expect(handle?.isFocused()).toBe(false);
+    await harness.shortcut("ctrl+alt+w");
+    expect(handle?.isFocused()).toBe(true);
+
     overlay.refresh();
     expect(hintsText(overlay)).toContain("Alt+/ focus");
+    expect(hintsText(overlay)).not.toContain("Super+/");
+    expect(hintsText(overlay)).not.toContain("Ctrl+Alt+W");
   });
 
   it("marks the overlay input focused when BTW opens so the cursor stays in the composer", async () => {
@@ -4759,49 +4767,74 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
   });
 });
 describe("configurable BTW shortcuts", () => {
-  it("uses the built-in defaults when the variables are unset or blank", () => {
-    expect(resolveBtwFocusShortcut({})).toBe("alt+/");
-    expect(resolveBtwFocusShortcut({ PI_BTW_FOCUS_KEYS: "   " })).toBe("alt+/");
-    expect(resolveBtwWidthShortcut({})).toBe("alt+w");
+  it("uses the built-in lists when variables are unset", () => {
+    expect(resolveBtwShortcutBindings({})).toEqual({
+      focus: ["alt+/", "super+/", "ctrl+alt+w"],
+      width: ["alt+w"],
+    });
   });
 
-  it("replaces the default with the single configured key", () => {
-    expect(resolveBtwFocusShortcut({ PI_BTW_FOCUS_KEYS: "Ctrl+/" })).toBe("ctrl+/");
-    expect(resolveBtwWidthShortcut({ PI_BTW_WIDTH_KEYS: "ctrl+alt+b" })).toBe("ctrl+alt+b");
-  });
-
-  it("keeps the defaults and warns when the value is invalid", () => {
+  it("disables explicitly empty lists and omits them from the hint", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      expect(resolveBtwFocusShortcut({ PI_BTW_FOCUS_KEYS: "cmd+/" })).toBe("alt+/");
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("PI_BTW_FOCUS_KEYS"));
-      expect(resolveBtwWidthShortcut({ PI_BTW_WIDTH_KEYS: "bogus+++" })).toBe("alt+w");
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("PI_BTW_WIDTH_KEYS"));
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it("gives a key both variables claim to focus and disables the width toggle", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      expect(resolveBtwWidthShortcut({}, "alt+w")).toBe(null);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("alt+w"));
-      expect(resolveBtwWidthShortcut({ PI_BTW_WIDTH_KEYS: "ctrl+/" }, "ctrl+/")).toBe(null);
-      expect(resolveBtwWidthShortcut({ PI_BTW_WIDTH_KEYS: "ctrl+b" }, "ctrl+/")).toBe("ctrl+b");
+      const bindings = resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: " ", PI_BTW_WIDTH_KEYS: ", ," });
+      expect(bindings).toEqual({ focus: [], width: [] });
+      expect(buildBtwShortcutHint(bindings)).toBe("Esc · ↑↓ scroll");
       expect(warn).toHaveBeenCalledTimes(2);
     } finally {
       warn.mockRestore();
     }
   });
 
-  it("warns once for an invalid focus key when both toggles resolve from the same env", () => {
+  it("normalizes both lists and warns once per list for rejected entries", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const env = { PI_BTW_FOCUS_KEYS: "cmd+/" };
-      const focus = resolveBtwFocusShortcut(env);
-      expect(resolveBtwWidthShortcut(env, focus)).toBe("alt+w");
-      expect(warn).toHaveBeenCalledTimes(1);
+      const bindings = resolveBtwShortcutBindings({
+        PI_BTW_FOCUS_KEYS: "Ctrl+/, ctrl+alt+b, CTRL+/, ,bogus+++",
+        PI_BTW_WIDTH_KEYS: "ctrl+alt+x,Ctrl+Alt+X,ctrl+alt+y",
+      });
+      expect(bindings).toEqual({ focus: ["ctrl+/", "ctrl+alt+b"], width: ["ctrl+alt+x", "ctrl+alt+y"] });
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_FOCUS_KEYS: ignored empty, duplicate, or invalid entries.");
+      expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_WIDTH_KEYS: ignored empty, duplicate, or invalid entries.");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("uses defaults when a non-empty list has no valid entries", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "cmd+/,bogus+++" }).focus).toEqual([
+        "alt+/",
+        "super+/",
+        "ctrl+alt+w",
+      ]);
+      expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_FOCUS_KEYS has no valid entries; using defaults.");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("gives conflicting keys to focus while retaining other width keys", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(resolveBtwShortcutBindings({
+        PI_BTW_FOCUS_KEYS: "alt+w,ctrl+/",
+        PI_BTW_WIDTH_KEYS: "ctrl+/,ctrl+b",
+      })).toEqual({ focus: ["alt+w", "ctrl+/"], width: ["ctrl+b"] });
+      expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_WIDTH_KEYS: focus wins conflicting ctrl+/.");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("shows the first configured key without guessing terminal availability", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const bindings = resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "super+/,ctrl+/", PI_BTW_WIDTH_KEYS: "" });
+      expect(getBtwPrimaryShortcutLabel("focus", bindings)).toBe("Super+/");
+      expect(buildBtwShortcutHint(bindings)).toBe("Esc · ↑↓ scroll · Super+/ focus");
     } finally {
       warn.mockRestore();
     }

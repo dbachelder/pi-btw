@@ -11,11 +11,13 @@ All notable changes to this project are documented here.
 
 ### Added
 - `PI_BTW_WIDTH_KEYS` remaps the width toggle (`Alt+w`) the way `PI_BTW_FOCUS_KEYS`
-  remaps focus. Each takes a single key identifier and replaces the default entirely.
+  remaps focus. Both accept comma-separated lists of key identifiers.
 
 ### Changed
-- The focus toggle registers `Alt+/` alone; the `Super+/` and `Ctrl+Alt+w` fallbacks are
-  gone, and `PI_BTW_FOCUS_KEYS` now takes a single key instead of a comma-separated list.
+- The compact hint line leads with `Esc`, then lists each toggle's first configured key
+  in definition order.
+- Explicitly empty shortcut lists disable their action. Lists warn about and ignore
+  empty, duplicate, or invalid entries; non-empty lists without valid entries use defaults.
 
 ## [0.10.1] - 2026-12-14
 
