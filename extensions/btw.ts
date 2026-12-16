@@ -71,62 +71,113 @@ const BTW_MODEL_OVERRIDE_TYPE = "btw-model-override";
 const BTW_THINKING_OVERRIDE_TYPE = "btw-thinking-override";
 const BTW_DEFAULT_FOCUS_SHORTCUTS: readonly KeyId[] = [Key.alt("/"), Key.super("/"), Key.ctrlAlt("w")];
 const BTW_FOCUS_KEYS_ENV = "PI_BTW_FOCUS_KEYS";
-const BTW_FOCUS_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
-// Mirrors the SpecialKey union in @earendil-works/pi-tui keys.d.ts (lower-cased).
-const BTW_FOCUS_SPECIAL_KEYS = new Set([
-  "escape", "esc", "enter", "return", "tab", "space", "backspace", "delete", "insert", "clear",
-  "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
+const BTW_DEFAULT_WIDTH_SHORTCUTS: readonly KeyId[] = [Key.alt("w")];
+const BTW_WIDTH_KEYS_ENV = "PI_BTW_WIDTH_KEYS";
+const BTW_SHORTCUT_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
+// Function keys type nothing and the overlay ignores them, so they are the only base keys that
+// may be bound without ctrl/alt/super.
+const BTW_SHORTCUT_FUNCTION_KEYS = new Set([
   "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
 ]);
+// Mirrors the SpecialKey union in @earendil-works/pi-tui keys.d.ts (lower-cased).
+const BTW_SHORTCUT_SPECIAL_KEYS = new Set([
+  "escape", "esc", "enter", "return", "tab", "space", "backspace", "delete", "insert", "clear",
+  "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
+  ...BTW_SHORTCUT_FUNCTION_KEYS,
+]);
 // Symbols from the SymbolKey union (letters/digits are matched directly).
-const BTW_FOCUS_SYMBOL_KEYS = new Set([
+const BTW_SHORTCUT_SYMBOL_KEYS = new Set([
   "`", "-", "=", "[", "]", "\\", ";", "'", ",", ".", "/", "!", "@", "#", "$", "%", "^", "&", "*",
   "(", ")", "_", "+", "|", "~", "{", "}", ":", "<", ">", "?",
 ]);
 
-/**
- * Resolve the BTW overlay focus-toggle shortcuts.
- *
- * Users whose window manager or terminal claims the default shortcuts can override them by
- * setting PI_BTW_FOCUS_KEYS to a comma-separated list of pi-tui key identifiers
- * (e.g. "ctrl+/,ctrl+alt+b"). Blank, duplicate, or unparseable entries are ignored; if no
- * usable entries remain, the defaults are kept so focus toggling never becomes impossible.
- */
-export function resolveBtwFocusShortcuts(env: NodeJS.ProcessEnv = process.env): KeyId[] {
-  const raw = env[BTW_FOCUS_KEYS_ENV];
-  if (typeof raw !== "string" || raw.trim() === "") {
-    return [...BTW_DEFAULT_FOCUS_SHORTCUTS];
+export type BtwShortcutBindings = { focus: readonly KeyId[]; width: readonly KeyId[] };
+export type BtwShortcutAction = keyof BtwShortcutBindings;
+
+const BTW_SHORTCUT_MODIFIER_ORDER = ["ctrl", "shift", "alt", "super"] as const;
+const BTW_SHORTCUT_BASE_ALIASES: Record<string, string> = { esc: "escape", return: "enter" };
+
+// Unset uses the defaults; any configured value is taken literally, so a list left with nothing
+// bindable disables the toggle instead of handing the default back.
+function resolveBtwShortcuts(raw: string | undefined, name: string, defaults: readonly KeyId[]): KeyId[] {
+  if (raw === undefined) return [...defaults];
+
+  const entries = raw.split(",").map((entry) => entry.trim().toLowerCase());
+  if (entries.every((entry) => !entry)) {
+    console.warn(`pi-btw: ${name} has no usable entries; the toggle is disabled.`);
+    return [];
   }
 
-  const seen = new Set<string>();
+  const seen = new Set<KeyId>();
   const shortcuts: KeyId[] = [];
-  for (const part of raw.split(",")) {
-    const candidate = part.trim().toLowerCase();
-    if (!candidate || seen.has(candidate) || !isValidFocusShortcut(candidate)) {
+  // Refusals are reported apart from typos, so "escape" does not read as a misspelling.
+  const refused: string[] = [];
+  let rejected = false;
+  for (const entry of entries) {
+    if (!entry) {
+      rejected = true;
       continue;
     }
-    seen.add(candidate);
-    shortcuts.push(candidate as KeyId);
+    if (isReservedShortcut(entry)) {
+      refused.push(entry);
+      continue;
+    }
+    // Keep the typed order: pi's reserved-key check is exact-text, so a pi-identical spelling
+    // is still caught. A reordered one is not, and pi-tui still matches the same keypress.
+    const canonical = isValidShortcut(entry) ? canonicalShortcutKey(entry) : undefined;
+    if (canonical === undefined || seen.has(canonical)) {
+      rejected = true;
+      continue;
+    }
+    seen.add(canonical);
+    shortcuts.push(entry as KeyId);
   }
-
-  return shortcuts.length > 0 ? shortcuts : [...BTW_DEFAULT_FOCUS_SHORTCUTS];
+  if (rejected) {
+    console.warn(`pi-btw: ${name}: ignored empty, duplicate, or invalid entries.`);
+  }
+  if (refused.length > 0) {
+    console.warn(
+      `pi-btw: ${name}: skipped ${refused.join(", ")}; a base key needs ctrl, alt, or super unless it is an F-key, and shift alone does not count.`,
+    );
+  }
+  if (shortcuts.length === 0) {
+    console.warn(`pi-btw: ${name} has no usable entries; the toggle is disabled.`);
+    return [];
+  }
+  return shortcuts;
 }
 
-/**
- * Validate a candidate against the pi-tui KeyId grammar: zero or more distinct recognized
- * modifiers followed by exactly one base key (letter, digit, symbol, or named special key).
- * Rejects typos like "cmd+/" or "control+x" and duplicate/empty segments.
- */
-export function isValidFocusShortcut(candidate: string): boolean {
+export function resolveBtwShortcutBindings(env: NodeJS.ProcessEnv = process.env): BtwShortcutBindings {
+  const focus = resolveBtwShortcuts(env[BTW_FOCUS_KEYS_ENV], BTW_FOCUS_KEYS_ENV, BTW_DEFAULT_FOCUS_SHORTCUTS);
+  const width = resolveBtwShortcuts(env[BTW_WIDTH_KEYS_ENV], BTW_WIDTH_KEYS_ENV, BTW_DEFAULT_WIDTH_SHORTCUTS);
+  const focusKeys = new Set(focus.map(canonicalShortcutKey));
+  const conflicts = width.filter((key) => focusKeys.has(canonicalShortcutKey(key)));
+  if (conflicts.length > 0) {
+    console.warn(`pi-btw: ${BTW_WIDTH_KEYS_ENV}: focus wins conflicting ${conflicts.join(", ")}.`);
+  }
+  const remainingWidth = width.filter((key) => !focusKeys.has(canonicalShortcutKey(key)));
+  // Conflicts can take the whole list, so say the toggle is gone rather than which key lost.
+  if (width.length > 0 && remainingWidth.length === 0) {
+    console.warn(`pi-btw: ${BTW_WIDTH_KEYS_ENV} has no usable entries; the toggle is disabled.`);
+  }
+  return { focus, width: remainingWidth };
+}
+
+// Grammar check: distinct recognized modifiers, then one base key. A modified "escape" is
+// invalid because pi-tui's matchesKey() refuses one, so it could never fire.
+export function isValidShortcut(candidate: string): boolean {
   const segments = candidate.split("+");
   const base = segments.pop();
-  if (base === undefined || !isValidFocusBaseKey(base)) {
+  if (base === undefined || !isValidShortcutBaseKey(base)) {
+    return false;
+  }
+  if (segments.length > 0 && (base === "esc" || base === "escape")) {
     return false;
   }
 
   const seen = new Set<string>();
   for (const segment of segments) {
-    if (!BTW_FOCUS_MODIFIERS.has(segment) || seen.has(segment)) {
+    if (!BTW_SHORTCUT_MODIFIERS.has(segment) || seen.has(segment)) {
       return false;
     }
     seen.add(segment);
@@ -135,14 +186,35 @@ export function isValidFocusShortcut(candidate: string): boolean {
   return true;
 }
 
-function isValidFocusBaseKey(base: string): boolean {
-  if (base.length === 1) {
-    return /[a-z0-9]/.test(base) || BTW_FOCUS_SYMBOL_KEYS.has(base);
-  }
-  return BTW_FOCUS_SPECIAL_KEYS.has(base);
+// Extension shortcuts run before the editor inserts text, so a bare key would make that
+// character untypeable or steal a key the overlay needs. Only F-keys are safe unmodified, and
+// "shift" alone does not count because "shift+h" is just "H".
+export function isReservedShortcut(candidate: string): boolean {
+  // Malformed entries are typos, not reservations.
+  if (!isValidShortcut(candidate)) return false;
+  const segments = candidate.split("+");
+  const base = segments.pop() ?? "";
+  if (segments.some((segment) => segment !== "shift")) return false;
+  return !BTW_SHORTCUT_FUNCTION_KEYS.has(base);
 }
 
-function formatFocusShortcutLabel(shortcut: KeyId): string {
+// Canonical modifier order with aliases folded, for de-duplication and list comparison only.
+function canonicalShortcutKey(entry: string): KeyId {
+  const segments = entry.split("+");
+  const base = segments.pop() as string;
+  const modifiers = BTW_SHORTCUT_MODIFIER_ORDER.filter((modifier) => segments.includes(modifier));
+  return [...modifiers, BTW_SHORTCUT_BASE_ALIASES[base] ?? base].join("+") as KeyId;
+}
+
+function isValidShortcutBaseKey(base: string): boolean {
+  if (base.length === 1) {
+    return /[a-z0-9]/.test(base) || BTW_SHORTCUT_SYMBOL_KEYS.has(base);
+  }
+  return BTW_SHORTCUT_SPECIAL_KEYS.has(base);
+}
+
+/** Formats a shortcut for display: modifiers capitalized. */
+export function formatShortcutLabel(shortcut: KeyId): string {
   return shortcut
     .split("+")
     .map((segment) => {
@@ -156,32 +228,28 @@ function formatFocusShortcutLabel(shortcut: KeyId): string {
         case "super":
           return "Super";
         default:
-          return segment.length === 1 ? segment.toUpperCase() : segment;
+          return segment;
       }
     })
     .join("+");
 }
 
-export function describeFocusShortcuts(shortcuts: readonly KeyId[]): string {
-  const labels = shortcuts.map(formatFocusShortcutLabel);
-  if (labels.length <= 1) {
-    return labels[0] ?? "";
-  }
-  return `${labels.slice(0, -1).join(", ")} or ${labels[labels.length - 1]}`;
+export function getBtwPrimaryShortcutLabel(action: BtwShortcutAction, bindings: BtwShortcutBindings): string {
+  const primary = bindings[action][0];
+  return primary ? formatShortcutLabel(primary) : "";
 }
 
-const BTW_FOCUS_SHORTCUTS: readonly KeyId[] = resolveBtwFocusShortcuts();
-const BTW_FOCUS_SHORTCUTS_LABEL = describeFocusShortcuts(BTW_FOCUS_SHORTCUTS);
-
-function matchesBtwFocusShortcut(data: string): boolean {
-  return BTW_FOCUS_SHORTCUTS.some((shortcut) => matchesKey(data, shortcut));
+export function buildBtwShortcutHint(bindings: BtwShortcutBindings): string {
+  const focus = getBtwPrimaryShortcutLabel("focus", bindings);
+  const width = getBtwPrimaryShortcutLabel("width", bindings);
+  // Esc leads the line; new toggle hints append after it in definition order.
+  return ["Esc", "↑↓ scroll", focus && `${focus} focus`, width && `${width} width`].filter(Boolean).join(" · ");
 }
 
-/** Toggles the overlay between framed "window" width and edge-to-edge "full" width. */
-const BTW_WIDTH_TOGGLE_SHORTCUT: KeyId = Key.alt("w");
+const BTW_SHORTCUT_BINDINGS = resolveBtwShortcutBindings();
 
-function matchesBtwWidthToggle(data: string): boolean {
-  return matchesKey(data, BTW_WIDTH_TOGGLE_SHORTCUT);
+function matchesBtwShortcut(data: string, action: BtwShortcutAction): boolean {
+  return BTW_SHORTCUT_BINDINGS[action].some((shortcut) => matchesKey(data, shortcut));
 }
 
 type BtwOverlayWidthMode = "window" | "full";
@@ -1875,12 +1943,12 @@ export class BtwOverlayComponent extends Container implements Focusable {
   }
 
   handleInput(data: string): void {
-    if (matchesBtwFocusShortcut(data)) {
+    if (matchesBtwShortcut(data, "focus")) {
       this.onUnfocusCallback();
       return;
     }
 
-    if (matchesBtwWidthToggle(data)) {
+    if (matchesBtwShortcut(data, "width")) {
       this.onToggleWidthCallback();
       return;
     }
@@ -2076,7 +2144,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
     const status = this.getStatus() ?? "Ready. Enter submits; Escape dismisses without clearing.";
     this.statusTextValue = status;
-    this.hintsTextValue = `↑↓ select/scroll · Tab complete · Enter · ${BTW_FOCUS_SHORTCUTS_LABEL} focus · Alt+w width · Esc`;
+    this.hintsTextValue = buildBtwShortcutHint(BTW_SHORTCUT_BINDINGS);
     this.tui.requestRender();
   }
 }
@@ -2200,10 +2268,14 @@ export default function (pi: ExtensionAPI) {
       overlayRuntime?.handle?.unfocus();
       overlayRuntime?.refresh?.();
     }
+    // Blank when the width toggle has no key left: never name a key that cannot fire.
+    const widthLabel = getBtwPrimaryShortcutLabel("width", BTW_SHORTCUT_BINDINGS);
+    const restoreHint = widthLabel ? ` ${widthLabel} to restore the window.` : "";
+    const expandHint = widthLabel ? ` ${widthLabel} switches to full-width for clean copy selection.` : "";
     setOverlayStatus(
       overlayWidthMode === "full"
-        ? "Full-width mode. Shift+drag now selects only the dialog. Alt+w to restore the window."
-        : "Window mode. Alt+w switches to full-width for clean copy selection.",
+        ? `Full-width mode. Shift+drag now selects only the dialog.${restoreHint}`
+        : `Window mode.${expandHint}`,
       ctx,
     );
   }
@@ -3565,7 +3637,7 @@ export default function (pi: ExtensionAPI) {
     dismissOverlay();
   });
 
-  for (const shortcut of BTW_FOCUS_SHORTCUTS) {
+  for (const shortcut of BTW_SHORTCUT_BINDINGS.focus) {
     pi.registerShortcut(shortcut, {
       description: "Toggle BTW overlay focus while leaving it open.",
       handler: async (_ctx) => {
@@ -3574,15 +3646,17 @@ export default function (pi: ExtensionAPI) {
     });
   }
 
-  pi.registerShortcut(BTW_WIDTH_TOGGLE_SHORTCUT, {
-    description: "Toggle the BTW overlay between window and full-width layouts.",
-    handler: async () => {
-      if (!overlayRuntime || !lastUiContext) {
-        return;
-      }
-      await toggleOverlayWidth(lastUiContext);
-    },
-  });
+  for (const shortcut of BTW_SHORTCUT_BINDINGS.width) {
+    pi.registerShortcut(shortcut, {
+      description: "Toggle the BTW overlay between window and full-width layouts.",
+      handler: async () => {
+        if (!overlayRuntime || !lastUiContext) {
+          return;
+        }
+        await toggleOverlayWidth(lastUiContext);
+      },
+    });
+  }
 
   for (const command of BTW_COMMANDS) {
     pi.registerCommand(command.name, {

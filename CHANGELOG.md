@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+- Shortcuts that would shadow the keys they control are refused: a base key needs `ctrl`, `alt`,
+  or `super` unless it is an F-key, so `PI_BTW_WIDTH_KEYS=escape` no longer binds `Esc`.
+- Modified `escape` bindings (e.g. `alt+escape`) are rejected: pi-tui's key matcher refuses any
+  modifier on `escape`, so such a key could never fire.
+- The overlay's hint line was too long for ordinary terminals and got cut with no sign, hiding
+  the width toggle and `Esc`; it now fits.
+
+### Added
+- `PI_BTW_WIDTH_KEYS` remaps the width toggle (`Alt+w`) the way `PI_BTW_FOCUS_KEYS`
+  remaps focus. Both accept comma-separated lists of key identifiers.
+
+### Changed
+- The hint line leads with `Esc` and shows each toggle's first configured key.
+- A configured list is taken literally: bad entries warn and are skipped, and a list left with
+  nothing bindable disables that toggle instead of falling back to the defaults.
+
 ## [0.10.1] - 2026-12-14
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
