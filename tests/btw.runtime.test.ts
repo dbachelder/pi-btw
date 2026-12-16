@@ -6,16 +6,18 @@ import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import btwExtension, {
-  buildBtwShortcutHint,
   explainProviderOwnershipError,
-  formatShortcutLabel,
   formatToolPreview,
   getBtwDialogRows,
+} from "../extensions/btw";
+import {
+  buildBtwShortcutHint,
+  formatShortcutLabel,
   getBtwPrimaryShortcutLabel,
   isReservedShortcut,
   isValidShortcut,
   resolveBtwShortcutBindings,
-} from "../extensions/btw";
+} from "../extensions/btw-shortcuts";
 import { pinTerminalRows, setTerminalRows } from "./helpers/overlay-harness";
 
 // Bindings resolve when the extension loads, so drop any developer-shell override first.
