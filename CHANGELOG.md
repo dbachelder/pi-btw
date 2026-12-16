@@ -5,8 +5,10 @@ All notable changes to this project are documented here.
 ## [Unreleased]
 
 ### Fixed
-- Modified `escape` bindings (e.g. `alt+escape`) are rejected: terminals cannot report a
-  modified `Esc`, so such a key could never fire.
+- Shortcuts that would shadow the keys they control are refused: a base key needs `ctrl`, `alt`,
+  or `super` unless it is an F-key, so `PI_BTW_WIDTH_KEYS=escape` no longer binds `Esc`.
+- Modified `escape` bindings (e.g. `alt+escape`) are rejected: pi-tui's key matcher refuses any
+  modifier on `escape`, so such a key could never fire.
 - The overlay's hint line was too long for ordinary terminals and got cut with no sign, hiding
   the width toggle and `Esc`; it now fits.
 
@@ -16,8 +18,8 @@ All notable changes to this project are documented here.
 
 ### Changed
 - The hint line leads with `Esc` and shows each toggle's first configured key.
-- Explicitly empty shortcut lists disable their toggle; empty, duplicate, or invalid entries
-  warn and are skipped; a list with no valid entries falls back to the defaults.
+- A configured list is taken literally: bad entries warn and are skipped, and a list left with
+  nothing bindable disables that toggle instead of falling back to the defaults.
 
 ## [0.10.1] - 2026-12-14
 
@@ -31,6 +33,7 @@ Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
 ### Changed
 - The overlay no longer rebuilds a hidden copy of its transcript widgets on every streamed
   event; it paints only what is shown. Thanks @zghong! (#81)
+
 ## [0.10.0] - 2026-12-12
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.

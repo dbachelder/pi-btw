@@ -74,11 +74,16 @@ const BTW_FOCUS_KEYS_ENV = "PI_BTW_FOCUS_KEYS";
 const BTW_DEFAULT_WIDTH_SHORTCUTS: readonly KeyId[] = [Key.alt("w")];
 const BTW_WIDTH_KEYS_ENV = "PI_BTW_WIDTH_KEYS";
 const BTW_SHORTCUT_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
+// Function keys type nothing and the overlay ignores them, so they are the only base keys that
+// may be bound without ctrl/alt/super.
+const BTW_SHORTCUT_FUNCTION_KEYS = new Set([
+  "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+]);
 // Mirrors the SpecialKey union in @earendil-works/pi-tui keys.d.ts (lower-cased).
 const BTW_SHORTCUT_SPECIAL_KEYS = new Set([
   "escape", "esc", "enter", "return", "tab", "space", "backspace", "delete", "insert", "clear",
   "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
-  "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+  ...BTW_SHORTCUT_FUNCTION_KEYS,
 ]);
 // Symbols from the SymbolKey union (letters/digits are matched directly).
 const BTW_SHORTCUT_SYMBOL_KEYS = new Set([
@@ -92,35 +97,52 @@ export type BtwShortcutAction = keyof BtwShortcutBindings;
 const BTW_SHORTCUT_MODIFIER_ORDER = ["ctrl", "shift", "alt", "super"] as const;
 const BTW_SHORTCUT_BASE_ALIASES: Record<string, string> = { esc: "escape", return: "enter" };
 
-/** Unset uses defaults; explicitly empty disables; non-empty invalid lists fall back to defaults. */
+// Unset uses the defaults; any configured value is taken literally, so a list left with nothing
+// bindable disables the toggle instead of handing the default back.
 function resolveBtwShortcuts(raw: string | undefined, name: string, defaults: readonly KeyId[]): KeyId[] {
   if (raw === undefined) return [...defaults];
 
   const entries = raw.split(",").map((entry) => entry.trim().toLowerCase());
   if (entries.every((entry) => !entry)) {
-    console.warn(`pi-btw: ${name} is empty; shortcuts disabled.`);
+    console.warn(`pi-btw: ${name} has no usable entries; the toggle is disabled.`);
     return [];
   }
 
   const seen = new Set<KeyId>();
   const shortcuts: KeyId[] = [];
+  // Refusals are reported apart from typos, so "escape" does not read as a misspelling.
+  const refused: string[] = [];
   let rejected = false;
   for (const entry of entries) {
-    // One keystroke, one binding.
-    const key = entry ? toShortcutKey(entry) : undefined;
-    if (!key || seen.has(key)) {
+    if (!entry) {
       rejected = true;
       continue;
     }
-    seen.add(key);
-    shortcuts.push(key);
+    if (isReservedShortcut(entry)) {
+      refused.push(entry);
+      continue;
+    }
+    // Keep the typed order: pi's reserved-key check is exact-text, so a pi-identical spelling
+    // is still caught. A reordered one is not, and pi-tui still matches the same keypress.
+    const canonical = isValidShortcut(entry) ? canonicalShortcutKey(entry) : undefined;
+    if (canonical === undefined || seen.has(canonical)) {
+      rejected = true;
+      continue;
+    }
+    seen.add(canonical);
+    shortcuts.push(entry as KeyId);
   }
   if (rejected) {
     console.warn(`pi-btw: ${name}: ignored empty, duplicate, or invalid entries.`);
   }
+  if (refused.length > 0) {
+    console.warn(
+      `pi-btw: ${name}: skipped ${refused.join(", ")}; a base key needs ctrl, alt, or super unless it is an F-key, and shift alone does not count.`,
+    );
+  }
   if (shortcuts.length === 0) {
-    console.warn(`pi-btw: ${name} has no valid entries; using defaults.`);
-    return [...defaults];
+    console.warn(`pi-btw: ${name} has no usable entries; the toggle is disabled.`);
+    return [];
   }
   return shortcuts;
 }
@@ -128,20 +150,21 @@ function resolveBtwShortcuts(raw: string | undefined, name: string, defaults: re
 export function resolveBtwShortcutBindings(env: NodeJS.ProcessEnv = process.env): BtwShortcutBindings {
   const focus = resolveBtwShortcuts(env[BTW_FOCUS_KEYS_ENV], BTW_FOCUS_KEYS_ENV, BTW_DEFAULT_FOCUS_SHORTCUTS);
   const width = resolveBtwShortcuts(env[BTW_WIDTH_KEYS_ENV], BTW_WIDTH_KEYS_ENV, BTW_DEFAULT_WIDTH_SHORTCUTS);
-  const conflicts = width.filter((key) => focus.includes(key));
+  const focusKeys = new Set(focus.map(canonicalShortcutKey));
+  const conflicts = width.filter((key) => focusKeys.has(canonicalShortcutKey(key)));
   if (conflicts.length > 0) {
     console.warn(`pi-btw: ${BTW_WIDTH_KEYS_ENV}: focus wins conflicting ${conflicts.join(", ")}.`);
   }
-  return { focus, width: width.filter((key) => !focus.includes(key)) };
+  const remainingWidth = width.filter((key) => !focusKeys.has(canonicalShortcutKey(key)));
+  // Conflicts can take the whole list, so say the toggle is gone rather than which key lost.
+  if (width.length > 0 && remainingWidth.length === 0) {
+    console.warn(`pi-btw: ${BTW_WIDTH_KEYS_ENV} has no usable entries; the toggle is disabled.`);
+  }
+  return { focus, width: remainingWidth };
 }
 
-/**
- * Validate a candidate against the pi-tui KeyId grammar: zero or more distinct recognized
- * modifiers followed by exactly one base key (letter, digit, symbol, or named special key).
- * Rejects typos like "cmd+/" or "control+x", and any modifier on "escape": pi-tui's
- * matchesKey() returns false for a modified escape before trying any terminal encoding,
- * so binding one would register a shortcut that can never fire.
- */
+// Grammar check: distinct recognized modifiers, then one base key. A modified "escape" is
+// invalid because pi-tui's matchesKey() refuses one, so it could never fire.
 export function isValidShortcut(candidate: string): boolean {
   const segments = candidate.split("+");
   const base = segments.pop();
@@ -163,9 +186,20 @@ export function isValidShortcut(candidate: string): boolean {
   return true;
 }
 
-/** Canonical KeyId for one entry: pi-tui's modifier order, aliases folded. */
-function toShortcutKey(entry: string): KeyId | undefined {
-  if (!isValidShortcut(entry)) return undefined;
+// Extension shortcuts run before the editor inserts text, so a bare key would make that
+// character untypeable or steal a key the overlay needs. Only F-keys are safe unmodified, and
+// "shift" alone does not count because "shift+h" is just "H".
+export function isReservedShortcut(candidate: string): boolean {
+  // Malformed entries are typos, not reservations.
+  if (!isValidShortcut(candidate)) return false;
+  const segments = candidate.split("+");
+  const base = segments.pop() ?? "";
+  if (segments.some((segment) => segment !== "shift")) return false;
+  return !BTW_SHORTCUT_FUNCTION_KEYS.has(base);
+}
+
+// Canonical modifier order with aliases folded, for de-duplication and list comparison only.
+function canonicalShortcutKey(entry: string): KeyId {
   const segments = entry.split("+");
   const base = segments.pop() as string;
   const modifiers = BTW_SHORTCUT_MODIFIER_ORDER.filter((modifier) => segments.includes(modifier));
@@ -179,7 +213,7 @@ function isValidShortcutBaseKey(base: string): boolean {
   return BTW_SHORTCUT_SPECIAL_KEYS.has(base);
 }
 
-/** Formats a shortcut for display: modifiers capitalized, base key in pi-tui's spelling. */
+/** Formats a shortcut for display: modifiers capitalized. */
 export function formatShortcutLabel(shortcut: KeyId): string {
   return shortcut
     .split("+")

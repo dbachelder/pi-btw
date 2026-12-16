@@ -11,6 +11,7 @@ import btwExtension, {
   formatShortcutLabel,
   formatToolPreview,
   getBtwPrimaryShortcutLabel,
+  isReservedShortcut,
   isValidShortcut,
   resolveBtwShortcutBindings,
 } from "../extensions/btw";
@@ -632,6 +633,11 @@ function createHarness(
     keybindingMatches?: (data: string, id: string) => boolean;
     tuiMode?: "regular" | "fullscreen";
     contextMode?: "tui" | "rpc" | "json" | "print";
+    /**
+     * Extension instance to install instead of the shared default-bound import. Shortcut bindings
+     * resolve once per module instance, so configured PI_BTW_*_KEYS lists need their own import.
+     */
+    extension?: (api: ExtensionAPI) => void;
   } = {},
 ) {
   const commands = new Map<string, RegisteredCommand>();
@@ -777,7 +783,7 @@ function createHarness(
     registerProvider: vi.fn() as any,
   } as unknown as ExtensionAPI;
 
-  btwExtension(api);
+  (options.extension ?? btwExtension)(api);
 
   const baseCtx = {
     cwd: "/test/project",
@@ -899,6 +905,8 @@ function createHarness(
 
   return {
     api,
+    commands,
+    shortcuts,
     entries,
     messageRenderers,
     notifications,
@@ -982,37 +990,41 @@ describe("formatToolPreview", () => {
   });
 });
 
-describe("btw runtime behavior", () => {
-  beforeEach(() => {
-    copyToClipboardMock.mockReset().mockResolvedValue(undefined);
-    promptStreamMock.mockReset();
-    createAgentSessionMock.mockReset();
-    sessionManagerInMemoryMock.mockClear();
-    modelRuntimeCreateMock.mockReset();
-    modelRuntimeExport.create = modelRuntimeCreateMock;
-    modelRuntimeRecords.length = 0;
-    subSessionRecords.length = 0;
-    readBtwExtensionSourcesMock.mockReset().mockResolvedValue([]);
-    readBtwProviderExtensionSourcesMock.mockReset().mockResolvedValue([]);
-    readBtwWorkspaceModeMock.mockReset().mockResolvedValue("local");
-    loadBtwExtensionResourcesMock.mockReset();
-    createBtwSshWorkspaceMock.mockReset();
+// Shared by every describe that drives a harness; kept as a function so suites outside the
+// "btw runtime behavior" block can reset the same mocks instead of duplicating the list.
+function resetBtwRuntimeMocks() {
+  copyToClipboardMock.mockReset().mockResolvedValue(undefined);
+  promptStreamMock.mockReset();
+  createAgentSessionMock.mockReset();
+  sessionManagerInMemoryMock.mockClear();
+  modelRuntimeCreateMock.mockReset();
+  modelRuntimeExport.create = modelRuntimeCreateMock;
+  modelRuntimeRecords.length = 0;
+  subSessionRecords.length = 0;
+  readBtwExtensionSourcesMock.mockReset().mockResolvedValue([]);
+  readBtwProviderExtensionSourcesMock.mockReset().mockResolvedValue([]);
+  readBtwWorkspaceModeMock.mockReset().mockResolvedValue("local");
+  loadBtwExtensionResourcesMock.mockReset();
+  createBtwSshWorkspaceMock.mockReset();
 
-    createAgentSessionMock.mockImplementation(async (options: any) => createMockAgentSession(options));
-    modelRuntimeCreateMock.mockImplementation(async () => {
-      const runtime = {
-        registerProvider: vi.fn(),
-        registerNativeProvider: vi.fn(),
-        refresh: vi.fn(async () => ({ aborted: false, errors: new Map() })),
-        setRuntimeApiKey: vi.fn(async () => {}),
-      };
-      modelRuntimeRecords.push(runtime);
-      return runtime;
-    });
-    promptStreamMock.mockImplementation((_record: unknown, _text: string, context: StreamContext) => {
-      return streamAnswer(`default:${(context.messages.at(-1)?.content[0] as any)?.text ?? ""}`);
-    });
+  createAgentSessionMock.mockImplementation(async (options: any) => createMockAgentSession(options));
+  modelRuntimeCreateMock.mockImplementation(async () => {
+    const runtime = {
+      registerProvider: vi.fn(),
+      registerNativeProvider: vi.fn(),
+      refresh: vi.fn(async () => ({ aborted: false, errors: new Map() })),
+      setRuntimeApiKey: vi.fn(async () => {}),
+    };
+    modelRuntimeRecords.push(runtime);
+    return runtime;
   });
+  promptStreamMock.mockImplementation((_record: unknown, _text: string, context: StreamContext) => {
+    return streamAnswer(`default:${(context.messages.at(-1)?.content[0] as any)?.text ?? ""}`);
+  });
+}
+
+describe("btw runtime behavior", () => {
+  beforeEach(resetBtwRuntimeMocks);
 
   it("creates a BTW sub-session with an in-memory session manager, coding tools, and BTW system prompt", async () => {
     const harness = createHarness();
@@ -4771,6 +4783,111 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     }
   });
 });
+
+describe("configured shortcut bindings end to end", () => {
+  beforeEach(resetBtwRuntimeMocks);
+  // Bindings resolve once at module load, so a configured list needs its own module instance:
+  // resetModules() drops the shared import and the dynamic import re-reads the variables.
+  async function importConfiguredExtension(env: { focus?: string; width?: string }) {
+    const saved = { focus: process.env.PI_BTW_FOCUS_KEYS, width: process.env.PI_BTW_WIDTH_KEYS };
+    const apply = (name: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    };
+    apply("PI_BTW_FOCUS_KEYS", env.focus);
+    apply("PI_BTW_WIDTH_KEYS", env.width);
+    vi.resetModules();
+    try {
+      return await import("../extensions/btw");
+    } finally {
+      apply("PI_BTW_FOCUS_KEYS", saved.focus);
+      apply("PI_BTW_WIDTH_KEYS", saved.width);
+    }
+  }
+
+  it("registers every configured width key, not just the first, and drops the replaced default", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mod = await importConfiguredExtension({ width: "ctrl+b,alt+x" });
+      const harness = createHarness([], { extension: mod.default });
+
+      // A loop that registered only the first entry would fail here.
+      expect([...harness.shortcuts.keys()].sort()).toEqual(
+        ["alt+/", "super+/", "ctrl+alt+w", "ctrl+b", "alt+x"].sort(),
+      );
+
+      await harness.runSessionStart();
+      await harness.command("btw", "overlay question");
+      expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({ width: "78%" });
+
+      await harness.shortcut("alt+x");
+      await flushAsyncWork();
+      expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({ width: "100%" });
+
+      // Raw terminal bytes reach the overlay's own matcher too.
+      harness.latestOverlayComponent().handleInput("\x02");
+      await flushAsyncWork();
+      expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({ width: "78%" });
+
+      // "alt+w" is replaced, not kept as an extra binding.
+      await expect(harness.shortcut("alt+w")).rejects.toThrow("Missing shortcut: alt+w");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("binds only the configured focus keys in the overlay and in the hint line", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mod = await importConfiguredExtension({ focus: "alt+g" });
+      const harness = createHarness([], { extension: mod.default });
+      expect([...harness.shortcuts.keys()].sort()).toEqual(["alt+g", "alt+w"].sort());
+
+      await harness.runSessionStart();
+      await harness.command("btw", "overlay question");
+      const overlay = harness.latestOverlayComponent();
+      const handle = harness.overlayHandles.at(-1);
+      overlay.refresh();
+      expect(hintsText(overlay)).toBe("Esc · ↑↓ scroll · Alt+g focus · Alt+w width");
+
+      // Neither path may keep the replaced default.
+      overlay.handleInput("\u001b/");
+      expect(handle?.isFocused()).toBe(true);
+      await expect(harness.shortcut("alt+/")).rejects.toThrow("Missing shortcut: alt+/");
+
+      overlay.handleInput("\u001bg");
+      expect(handle?.isFocused()).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("leaves a refused list unbindable instead of restoring the default", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mod = await importConfiguredExtension({ focus: "escape" });
+      const harness = createHarness([], { extension: mod.default });
+      expect([...harness.shortcuts.keys()]).toEqual(["alt+w"]);
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_FOCUS_KEYS: skipped escape; a base key needs ctrl, alt, or super unless it is an F-key, and shift alone does not count.",
+      );
+
+      await harness.runSessionStart();
+      await harness.command("btw", "overlay question");
+      const overlay = harness.latestOverlayComponent();
+      const handle = harness.overlayHandles.at(-1);
+      overlay.refresh();
+      expect(hintsText(overlay)).toBe("Esc · ↑↓ scroll · Alt+w width");
+
+      // A disabled toggle must not fall back to Alt+/.
+      overlay.handleInput("\u001b/");
+      expect(handle?.isFocused()).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe("configurable BTW shortcuts", () => {
   it("uses the built-in lists when variables are unset", () => {
     expect(resolveBtwShortcutBindings({})).toEqual({
@@ -4807,15 +4924,13 @@ describe("configurable BTW shortcuts", () => {
     }
   });
 
-  it("uses defaults when a non-empty list has no valid entries", () => {
+  it("disables a toggle whose configured list has nothing usable", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      expect(resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "cmd+/,bogus+++" }).focus).toEqual([
-        "alt+/",
-        "super+/",
-        "ctrl+alt+w",
-      ]);
-      expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_FOCUS_KEYS has no valid entries; using defaults.");
+      // A typo run is still a config that replaces the defaults; reinstating them here would
+      // silently undo the replacement, so the toggle goes away instead.
+      expect(resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "cmd+/,bogus+++" }).focus).toEqual([]);
+      expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_FOCUS_KEYS has no usable entries; the toggle is disabled.");
     } finally {
       warn.mockRestore();
     }
@@ -4829,29 +4944,46 @@ describe("configurable BTW shortcuts", () => {
         PI_BTW_WIDTH_KEYS: "ctrl+/,ctrl+b",
       })).toEqual({ focus: ["alt+w", "ctrl+/"], width: ["ctrl+b"] });
       expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_WIDTH_KEYS: focus wins conflicting ctrl+/.");
+      expect(warn).not.toHaveBeenCalledWith("pi-btw: PI_BTW_WIDTH_KEYS has no usable entries; the toggle is disabled.");
+
+      // Focus taking the whole list must say the toggle is gone, not just which key lost.
+      warn.mockClear();
+      expect(resolveBtwShortcutBindings({
+        PI_BTW_WIDTH_KEYS: "ctrl+b",
+        PI_BTW_FOCUS_KEYS: "ctrl+b",
+      })).toEqual({ focus: ["ctrl+b"], width: [] });
+      expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_WIDTH_KEYS: focus wins conflicting ctrl+b.");
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_WIDTH_KEYS has no usable entries; the toggle is disabled.",
+      );
     } finally {
       warn.mockRestore();
     }
   });
 
-  it("treats differently spelled keystrokes as the same key", () => {
+  it("treats differently spelled keystrokes as one binding but registers what was typed", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      // Modifier order and the esc/return aliases spell one keystroke for pi-tui, so width
-      // must not keep a binding that focus already owns.
+      // Order and the return/enter alias spell one keystroke, so width must drop the duplicate;
+      // the survivor keeps the order typed, which is what pi's reserved-key check compares.
       expect(
         resolveBtwShortcutBindings({
-          PI_BTW_FOCUS_KEYS: "alt+ctrl+w,esc",
-          PI_BTW_WIDTH_KEYS: "ctrl+alt+w,escape,alt+x",
+          PI_BTW_FOCUS_KEYS: "alt+ctrl+w,ctrl+return",
+          PI_BTW_WIDTH_KEYS: "ctrl+alt+w,ctrl+enter,alt+x",
         }),
-      ).toEqual({ focus: ["ctrl+alt+w", "escape"], width: ["alt+x"] });
+      ).toEqual({ focus: ["alt+ctrl+w", "ctrl+return"], width: ["alt+x"] });
       expect(warn).toHaveBeenCalledWith(
-        "pi-btw: PI_BTW_WIDTH_KEYS: focus wins conflicting ctrl+alt+w, escape.",
+        "pi-btw: PI_BTW_WIDTH_KEYS: focus wins conflicting ctrl+alt+w, ctrl+enter.",
       );
-      expect(resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "esc,escape" })).toEqual({
-        focus: ["escape"],
+      expect(resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "alt+return,alt+enter" })).toEqual({
+        focus: ["alt+return"],
         width: ["alt+w"],
       });
+      // pi's exact-text gate catches cycle-model-backward ("shift+ctrl+p") only spelled
+      // exactly this way; a reordered spelling would pass it.
+      expect(resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "shift+ctrl+p" }).focus).toEqual([
+        "shift+ctrl+p",
+      ]);
     } finally {
       warn.mockRestore();
     }
@@ -4884,6 +5016,78 @@ describe("configurable BTW shortcuts", () => {
     expect(isValidShortcut("alt+escape")).toBe(false);
     expect(isValidShortcut("shift+esc")).toBe(false);
     expect(isValidShortcut("ctrl+alt+escape")).toBe(false);
+  });
+
+  it("refuses bare keys the overlay types or needs itself", () => {
+    expect(isReservedShortcut("h")).toBe(true);
+    expect(isReservedShortcut("shift+h")).toBe(true); // "shift+h" is just "H"
+    expect(isReservedShortcut("cmd+/")).toBe(false); // malformed, so a grammar failure
+    expect(isReservedShortcut("space")).toBe(true);
+    expect(isReservedShortcut("escape")).toBe(true);
+    expect(isReservedShortcut("enter")).toBe(true);
+    expect(isReservedShortcut("tab")).toBe(true);
+    expect(isReservedShortcut("up")).toBe(true);
+    expect(isReservedShortcut("shift+tab")).toBe(true);
+    expect(isReservedShortcut("f5")).toBe(false); // types nothing
+    expect(isReservedShortcut("ctrl+h")).toBe(false); // a real modifier keeps it typeable
+    expect(isReservedShortcut("alt+enter")).toBe(false);
+    expect(isReservedShortcut("super+space")).toBe(false);
+    expect(isReservedShortcut("shift+ctrl+/")).toBe(false);
+  });
+
+  it("drops refused entries, says why, and keeps the usable ones", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // A refused key disables the toggle rather than reinstating "Alt+w".
+      expect(resolveBtwShortcutBindings({ PI_BTW_WIDTH_KEYS: "escape" })).toEqual({
+        focus: ["alt+/", "super+/", "ctrl+alt+w"],
+        width: [],
+      });
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_WIDTH_KEYS: skipped escape; a base key needs ctrl, alt, or super unless it is an F-key, and shift alone does not count.",
+      );
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_WIDTH_KEYS has no usable entries; the toggle is disabled.",
+      );
+
+      warn.mockClear();
+      // A refusal is not a typo: only the refusal line is printed.
+      expect(
+        resolveBtwShortcutBindings({ PI_BTW_WIDTH_KEYS: "h,ctrl+b,enter", PI_BTW_FOCUS_KEYS: "f5" }),
+      ).toEqual({ focus: ["f5"], width: ["ctrl+b"] });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_WIDTH_KEYS: skipped h, enter; a base key needs ctrl, alt, or super unless it is an F-key, and shift alone does not count.",
+      );
+
+      warn.mockClear();
+      // A refusal alongside a typo reports both, then disables: the list still carries intent.
+      expect(resolveBtwShortcutBindings({ PI_BTW_FOCUS_KEYS: "escape,cmd+/" })).toEqual({
+        focus: [],
+        width: ["alt+w"],
+      });
+      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenCalledWith("pi-btw: PI_BTW_FOCUS_KEYS: ignored empty, duplicate, or invalid entries.");
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_FOCUS_KEYS: skipped escape; a base key needs ctrl, alt, or super unless it is an F-key, and shift alone does not count.",
+      );
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_FOCUS_KEYS has no usable entries; the toggle is disabled.",
+      );
+
+      warn.mockClear();
+      // Typos alone mean the same thing: nothing bindable, so no default substitution.
+      expect(resolveBtwShortcutBindings({ PI_BTW_WIDTH_KEYS: "cmd+/,bogus+++" })).toEqual({
+        focus: ["alt+/", "super+/", "ctrl+alt+w"],
+        width: [],
+      });
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw: PI_BTW_WIDTH_KEYS has no usable entries; the toggle is disabled.",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("formats a shortcut for display", () => {
