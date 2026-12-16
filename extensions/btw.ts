@@ -47,8 +47,9 @@ import {
 } from "@earendil-works/pi-tui";
 import { loadBtwExtensionResources, readBtwExtensionSources, readBtwProviderExtensionSources, readBtwWorkspaceMode } from "./btw-extension-tools";
 import {
+  BTW_SHORTCUT_TOGGLES,
   buildBtwShortcutHint,
-  getBtwPrimaryShortcutLabel,
+  getBtwShortcutToggleHint,
   resolveBtwShortcutBindings,
   type BtwShortcutAction,
 } from "./btw-shortcuts";
@@ -1438,33 +1439,34 @@ function notify(ctx: ExtensionContext | ExtensionCommandContext, message: string
 const BTW_OVERLAY_CHROME_LINES = 9;
 const BTW_MIN_TRANSCRIPT_ROWS = 1;
 const BTW_FRAME_ROWS = BTW_OVERLAY_CHROME_LINES + BTW_MIN_TRANSCRIPT_ROWS;
-/** The frame plus a two-row slash-completion menu. */
-const BTW_MIN_DIALOG_ROWS = BTW_FRAME_ROWS + 2;
-// 78% is the long-standing window height: unchanged on terminals up to ~42 rows, and only taller
-// terminals grow past the old 32-row cap instead of leaving rows empty below the dialog.
-const BTW_HEIGHT_PERCENT: Record<BtwOverlayLayoutMode, number> = { window: 78, full: 100 };
-/** Today's 18-row floor for the window preset, kept while the terminal has room for it. */
-const BTW_MIN_WINDOW_ROWS = 18;
-/** Rows kept free for the main session, Pi's 1-row top margin included. */
-const BTW_VISIBLE_MAIN_ROWS = 2;
+/** Pi's top margin above an overlay, and the rows `full` height leaves free. */
+const BTW_TOP_MARGIN_ROWS = 1;
+/**
+ * Height presets: `percent` of the terminal, no shorter than `floor`, keeping `reservedRows`
+ * free for the main session (the top margin included).
+ */
+const BTW_HEIGHT_PRESETS: Record<BtwOverlayLayoutMode, { percent: number; floor: number; reservedRows: number }> = {
+  // The second reserved row keeps one row of the main session visible under the dialog.
+  window: { percent: 78, floor: 18, reservedRows: BTW_TOP_MARGIN_ROWS + 1 },
+  // 100% of the terminal always exceeds the ceiling (rows - top margin), so on terminals that
+  // can hold the frame `percent` and `floor` never bind: `full` is simply the ceiling. Below
+  // that, `floor` keeps the dialog at the frame minimum.
+  full: { percent: 100, floor: BTW_FRAME_ROWS, reservedRows: BTW_TOP_MARGIN_ROWS },
+};
 
-function btwTerminalRows(terminalRows: number | undefined): number {
-  return typeof terminalRows === "number" && Number.isFinite(terminalRows) && terminalRows > 0
-    ? Math.floor(terminalRows) : 30;
+/** Rows a dialog of `dialogHeight` can give the completion menu while keeping a transcript row. */
+function getBtwMenuRowBudget(dialogHeight: number): number {
+  return Math.max(0, dialogHeight - BTW_OVERLAY_CHROME_LINES - BTW_MIN_TRANSCRIPT_ROWS);
 }
 
-/**
- * Rows the dialog occupies for `mode`: the mode's share of the terminal, clamped between that
- * mode's floor (18 for `window`, 12 for `full`) and the rows the overlay can use. At or below
- * BTW_FRAME_ROWS the terminal cannot hold the frame plus Pi's top margin, so Pi clips whatever
- * overflows.
- */
+/** Rows the dialog occupies for `mode`; below BTW_FRAME_ROWS the terminal cannot hold the frame. */
 export function getBtwDialogRows(mode: BtwOverlayLayoutMode, terminalRows?: number): number {
-  const rows = btwTerminalRows(terminalRows);
-  const ceiling = Math.max(BTW_FRAME_ROWS, rows - (mode === "full" ? 1 : BTW_VISIBLE_MAIN_ROWS));
-  const floor = mode === "window" ? BTW_MIN_WINDOW_ROWS : BTW_MIN_DIALOG_ROWS;
-  const minRows = Math.min(floor, ceiling);
-  return Math.min(ceiling, Math.max(minRows, Math.floor((rows * BTW_HEIGHT_PERCENT[mode]) / 100)));
+  const rows = typeof terminalRows === "number" && Number.isFinite(terminalRows) && terminalRows > 0
+    ? Math.floor(terminalRows) : 30;
+  const preset = BTW_HEIGHT_PRESETS[mode];
+  const ceiling = Math.max(BTW_FRAME_ROWS, rows - preset.reservedRows);
+  const requested = Math.floor((rows * preset.percent) / 100);
+  return Math.min(ceiling, Math.max(Math.min(preset.floor, ceiling), requested));
 }
 
 /** Indent applied to transcript block bodies. */
@@ -1664,6 +1666,9 @@ export class BtwOverlayComponent extends Container implements Focusable {
     // Gate on the matches, not the menu rows: a dialog too short to paint the menu still completes.
     if (!this.completionItems.length || this.keybindings.matches(data, "app.clear")) return false;
     if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
+      // With no visible menu row, arrows scroll the transcript instead of steering an unseen
+      // highlight that Tab/Enter would still complete.
+      if (getBtwMenuRowBudget(this.getDialogHeight()) === 0) return false;
       const delta = matchesKey(data, Key.up) ? -1 : 1;
       this.completionIndex = (this.completionIndex + delta + this.completionItems.length) % this.completionItems.length;
     } else if (matchesKey(data, Key.tab) || (matchesKey(data, Key.enter)
@@ -1679,14 +1684,11 @@ export class BtwOverlayComponent extends Container implements Focusable {
     return true;
   }
 
-  private completionMenuBudget(): number {
-    return this.getDialogHeight() - BTW_OVERLAY_CHROME_LINES - BTW_MIN_TRANSCRIPT_ROWS;
-  }
-
-  private completionRows(maxRows: number): string[] {
+  /** Visible menu rows for the remaining budget; empty when no row fits or nothing matches. */
+  private completionMenuRows(menuBudget: number): string[] {
     this.updateCompletions();
-    const count = Math.max(0, Math.min(5, maxRows, this.completionItems.length));
-    if (!count) {
+    const count = Math.min(5, menuBudget, this.completionItems.length);
+    if (count === 0) {
       return [];
     }
     const start = Math.min(
@@ -1750,7 +1752,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
   }
 
   private getDialogHeight(): number {
-    // Pi slices the render to a maxHeight it resolves from this same terminal, so read its source.
+    // Pi slices the render to a maxHeight it resolves from the same terminal, so read its rows.
     return getBtwDialogRows(this.getHeightMode(), this.tui.terminal?.rows ?? process.stdout.rows);
   }
 
@@ -1904,9 +1906,13 @@ export class BtwOverlayComponent extends Container implements Focusable {
     }
     const { rows: wrappedRows, refs } = this.wrapTranscript(innerWidth);
     const dialogHeight = this.getDialogHeight();
-    const chromeHeight = BTW_OVERLAY_CHROME_LINES;
-    const menuRows = this.completionRows(this.completionMenuBudget());
-    const transcriptHeight = Math.max(BTW_MIN_TRANSCRIPT_ROWS, dialogHeight - chromeHeight - menuRows.length);
+    const menuRows = this.completionMenuRows(getBtwMenuRowBudget(dialogHeight));
+    // The menu budget already leaves a transcript row; the clamp is an invariant fallback,
+    // not the normal path.
+    const transcriptHeight = Math.max(
+      BTW_MIN_TRANSCRIPT_ROWS,
+      dialogHeight - BTW_OVERLAY_CHROME_LINES - menuRows.length,
+    );
     this.transcriptViewportHeight = transcriptHeight;
 
     const maxScroll = Math.max(0, wrappedRows.length - transcriptHeight);
@@ -2131,18 +2137,24 @@ export default function (pi: ExtensionAPI) {
   function getOverlayOptions(): OverlayOptions {
     const base: OverlayOptions = {
       minWidth: 72,
-      // A ceiling only: getBtwDialogRows keeps the dialog under it, so a shrink never slices the bottom rule.
+      // Ceiling only: getBtwDialogRows keeps the dialog under it, so a shrink does not slice the
+      // bottom rule on any terminal tall enough for the frame (11+ rows); shorter ones still clip.
       maxHeight: "100%",
       anchor: "top-center",
       nonCapturing: true,
     };
+    const margin = { top: BTW_TOP_MARGIN_ROWS };
     if (overlayWidthMode === "full") {
-      // Edge-to-edge so a terminal Shift+drag selection captures only the
-      // dialog's own text — nothing from the main screen sits beside it.
-      return { ...base, width: "100%", margin: { top: 1 } };
+      // Edge-to-edge so a Shift+drag selection captures only the dialog's own text.
+      return { ...base, width: "100%", margin };
     }
-    // Framed "window" look: narrower, inset from the terminal edges.
-    return { ...base, width: "78%", margin: { top: 1, left: 2, right: 2 } };
+    return { ...base, width: "78%", margin: { ...margin, left: 2, right: 2 } };
+  }
+
+  /** ` <key> <text>` for a toggle status line; blank when that toggle has no key left. */
+  function shortcutHint(action: BtwShortcutAction, text: string): string {
+    const hint = getBtwShortcutToggleHint(action, text, BTW_SHORTCUT_BINDINGS);
+    return hint ? ` ${hint}` : "";
   }
 
   async function toggleOverlayWidth(ctx: ExtensionContext | ExtensionCommandContext): Promise<void> {
@@ -2159,9 +2171,8 @@ export default function (pi: ExtensionAPI) {
       overlayRuntime?.refresh?.();
     }
     // Blank when the width toggle has no key left: never name a key that cannot fire.
-    const widthLabel = getBtwPrimaryShortcutLabel("width", BTW_SHORTCUT_BINDINGS);
-    const restoreHint = widthLabel ? ` ${widthLabel} to restore the window.` : "";
-    const expandHint = widthLabel ? ` ${widthLabel} switches to full-width for clean copy selection.` : "";
+    const restoreHint = shortcutHint("width", "to restore the window.");
+    const expandHint = shortcutHint("width", "switches to full-width for clean copy selection.");
     setOverlayStatus(
       overlayWidthMode === "full"
         ? `Full-width mode. Shift+drag now selects only the dialog.${restoreHint}`
@@ -2172,12 +2183,10 @@ export default function (pi: ExtensionAPI) {
 
   function toggleOverlayHeight(ctx: ExtensionContext | ExtensionCommandContext): void {
     overlayHeightMode = nextBtwPreset(BTW_LAYOUT_MODE_CYCLE, overlayHeightMode);
-    // Blank when the height toggle has no key left, like the width status line.
-    const heightLabel = getBtwPrimaryShortcutLabel("height", BTW_SHORTCUT_BINDINGS);
-    const restoreHint = heightLabel ? ` ${heightLabel} to restore the window height.` : "";
-    const expandHint = heightLabel ? ` ${heightLabel} expands to the full height.` : "";
     setOverlayStatus(
-      overlayHeightMode === "full" ? `Full height.${restoreHint}` : `Window height.${expandHint}`,
+      overlayHeightMode === "full"
+        ? `Full height.${shortcutHint("height", "to restore the window height.")}`
+        : `Window height.${shortcutHint("height", "expands to the full height.")}`,
       ctx,
     );
   }
@@ -3541,37 +3550,37 @@ export default function (pi: ExtensionAPI) {
     dismissOverlay();
   });
 
-  for (const shortcut of BTW_SHORTCUT_BINDINGS.focus) {
-    pi.registerShortcut(shortcut, {
+  // Registered with pi so a toggle still fires while the overlay is open but unfocused.
+  const shortcutToggles: Record<BtwShortcutAction, { description: string; run: () => void | Promise<void> }> = {
+    focus: {
       description: "Toggle BTW overlay focus while leaving it open.",
-      handler: async (_ctx) => {
-        toggleOverlayFocus();
-      },
-    });
-  }
-
-  for (const shortcut of BTW_SHORTCUT_BINDINGS.width) {
-    pi.registerShortcut(shortcut, {
+      run: toggleOverlayFocus,
+    },
+    width: {
       description: "Toggle the BTW overlay between window and full-width layouts.",
-      handler: async () => {
-        if (!overlayRuntime || !lastUiContext) {
-          return;
-        }
-        await toggleOverlayWidth(lastUiContext);
+      run: () => {
+        if (overlayRuntime && lastUiContext) return toggleOverlayWidth(lastUiContext);
       },
-    });
-  }
-
-  for (const shortcut of BTW_SHORTCUT_BINDINGS.height) {
-    pi.registerShortcut(shortcut, {
+    },
+    height: {
       description: "Toggle the BTW overlay between its window and full heights.",
-      handler: async () => {
-        if (!overlayRuntime || !lastUiContext) {
-          return;
-        }
-        toggleOverlayHeight(lastUiContext);
+      run: () => {
+        if (overlayRuntime && lastUiContext) toggleOverlayHeight(lastUiContext);
       },
-    });
+    },
+  };
+  // Iterate the spec list rather than the object keys so registration follows the same order as
+  // the conflict priority.
+  for (const { action } of BTW_SHORTCUT_TOGGLES) {
+    const { description, run } = shortcutToggles[action];
+    for (const shortcut of BTW_SHORTCUT_BINDINGS[action]) {
+      pi.registerShortcut(shortcut, {
+        description,
+        handler: async () => {
+          await run();
+        },
+      });
+    }
   }
 
   for (const command of BTW_COMMANDS) {

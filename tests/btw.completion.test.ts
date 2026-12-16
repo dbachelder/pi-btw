@@ -90,6 +90,17 @@ describe("BTW composer completion with real Pi input", () => {
     });
   });
 
+  it("does not move an invisible highlight with arrows when the menu has no row", () => {
+    // 12 rows -> 10-row window dialog: no menu row, so arrows must leave completion alone.
+    withTerminalRows(12, () => {
+      const { overlay } = fixture();
+      overlay.setDraft("/");
+      overlay.handleInput(down);
+      overlay.handleInput("\t");
+      expect(overlay.getDraft()).toBe("/btw ");
+    });
+  });
+
   it("clear removes suggestions and renders within the existing height and width", () => {
     const { overlay, dismiss } = fixture();
     withTerminalRows(24, () => {
