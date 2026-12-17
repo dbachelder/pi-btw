@@ -4938,7 +4938,8 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
   describe("overlay dialog height", () => {
     // Hardcoded from the layout rules — [terminal rows, window rows, full rows] — so the
     // assertions stay independent of the function they check. Window is 78% of the terminal
-    // with an 18-row floor, clamped to rows - 2; 33 rows pins floor rounding (25.74 -> 25).
+    // with an 18-row floor and a 32-row cap, clamped to rows - 2; 33 rows pins floor rounding
+    // (25.74 -> 25), 50 and 80 rows pin the cap.
     const DIALOG_ROWS = [
       [12, 10, 11],
       [14, 12, 13],
@@ -4950,7 +4951,8 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
       [30, 23, 29],
       [33, 25, 32],
       [40, 31, 39],
-      [50, 39, 49],
+      [50, 32, 49],
+      [80, 32, 79],
     ] as const;
 
     for (const [rows, windowRows, fullRows] of DIALOG_ROWS) {

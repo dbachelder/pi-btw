@@ -1442,12 +1442,16 @@ const BTW_FRAME_ROWS = BTW_OVERLAY_CHROME_LINES + BTW_MIN_TRANSCRIPT_ROWS;
 /** Pi's top margin above an overlay, and the rows `full` height leaves free. */
 const BTW_TOP_MARGIN_ROWS = 1;
 /**
- * Height presets: `percent` of the terminal, no shorter than `floor`, keeping `reservedRows`
- * free for the main session (the top margin included).
+ * Height presets: `percent` of the terminal, no shorter than `floor`, no taller than `max`
+ * when set, keeping `reservedRows` free for the main session (the top margin included).
  */
-const BTW_HEIGHT_PRESETS: Record<BtwOverlayLayoutMode, { percent: number; floor: number; reservedRows: number }> = {
+const BTW_HEIGHT_PRESETS: Record<
+  BtwOverlayLayoutMode,
+  { percent: number; floor: number; max?: number; reservedRows: number }
+> = {
   // The second reserved row keeps one row of the main session visible under the dialog.
-  window: { percent: 78, floor: 18, reservedRows: BTW_TOP_MARGIN_ROWS + 1 },
+  // 32 rows is the old cap, kept so the default window height does not change on tall terminals.
+  window: { percent: 78, floor: 18, max: 32, reservedRows: BTW_TOP_MARGIN_ROWS + 1 },
   // 100% of the terminal always exceeds the ceiling (rows - top margin), so on terminals that
   // can hold the frame `percent` and `floor` never bind: `full` is simply the ceiling. Below
   // that, `floor` keeps the dialog at the frame minimum.
@@ -1465,8 +1469,9 @@ export function getBtwDialogRows(mode: BtwOverlayLayoutMode, terminalRows?: numb
     ? Math.floor(terminalRows) : 30;
   const preset = BTW_HEIGHT_PRESETS[mode];
   const ceiling = Math.max(BTW_FRAME_ROWS, rows - preset.reservedRows);
+  const limit = preset.max === undefined ? ceiling : Math.min(ceiling, preset.max);
   const requested = Math.floor((rows * preset.percent) / 100);
-  return Math.min(ceiling, Math.max(Math.min(preset.floor, ceiling), requested));
+  return Math.min(limit, Math.max(Math.min(preset.floor, limit), requested));
 }
 
 /** Indent applied to transcript block bodies. */

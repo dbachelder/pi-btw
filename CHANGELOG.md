@@ -29,8 +29,6 @@ All notable changes to this project are documented here.
   with nothing bindable disables that toggle instead of falling back to the defaults.
 - A key bound by more than one toggle stays with focus, then width, then height; the later
   toggle drops it with a warning.
-- The window height follows 78% of the terminal again on tall terminals instead of stopping at
-  32 rows, so it keeps its distance from the full-height preset.
 
 ## [0.10.1] - 2026-12-14
 
