@@ -39,7 +39,6 @@ import {
   type Focusable,
   type Keybinding,
   type KeybindingsManager,
-  type KeyId,
   type MarkdownTheme,
   type OverlayHandle,
   type OverlayOptions,
@@ -47,6 +46,13 @@ import {
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { loadBtwExtensionResources, readBtwExtensionSources, readBtwProviderExtensionSources, readBtwWorkspaceMode } from "./btw-extension-tools";
+import {
+  BTW_SHORTCUT_TOGGLES,
+  buildBtwShortcutHint,
+  getBtwShortcutToggleHint,
+  resolveBtwShortcutBindings,
+  type BtwShortcutAction,
+} from "./btw-shortcuts";
 import { createBtwSshWorkspace, type BtwSshWorkspace } from "./btw-ssh-workspace";
 
 export const BTW_COMMANDS = [
@@ -69,190 +75,19 @@ const BTW_ENTRY_TYPE = "btw-thread-entry";
 const BTW_RESET_TYPE = "btw-thread-reset";
 const BTW_MODEL_OVERRIDE_TYPE = "btw-model-override";
 const BTW_THINKING_OVERRIDE_TYPE = "btw-thinking-override";
-const BTW_DEFAULT_FOCUS_SHORTCUTS: readonly KeyId[] = [Key.alt("/"), Key.super("/"), Key.ctrlAlt("w")];
-const BTW_FOCUS_KEYS_ENV = "PI_BTW_FOCUS_KEYS";
-const BTW_DEFAULT_WIDTH_SHORTCUTS: readonly KeyId[] = [Key.alt("w")];
-const BTW_WIDTH_KEYS_ENV = "PI_BTW_WIDTH_KEYS";
-const BTW_SHORTCUT_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
-// Function keys type nothing and the overlay ignores them, so they are the only base keys that
-// may be bound without ctrl/alt/super.
-const BTW_SHORTCUT_FUNCTION_KEYS = new Set([
-  "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
-]);
-// Mirrors the SpecialKey union in @earendil-works/pi-tui keys.d.ts (lower-cased).
-const BTW_SHORTCUT_SPECIAL_KEYS = new Set([
-  "escape", "esc", "enter", "return", "tab", "space", "backspace", "delete", "insert", "clear",
-  "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
-  ...BTW_SHORTCUT_FUNCTION_KEYS,
-]);
-// Symbols from the SymbolKey union (letters/digits are matched directly).
-const BTW_SHORTCUT_SYMBOL_KEYS = new Set([
-  "`", "-", "=", "[", "]", "\\", ";", "'", ",", ".", "/", "!", "@", "#", "$", "%", "^", "&", "*",
-  "(", ")", "_", "+", "|", "~", "{", "}", ":", "<", ">", "?",
-]);
-
-export type BtwShortcutBindings = { focus: readonly KeyId[]; width: readonly KeyId[] };
-export type BtwShortcutAction = keyof BtwShortcutBindings;
-
-const BTW_SHORTCUT_MODIFIER_ORDER = ["ctrl", "shift", "alt", "super"] as const;
-const BTW_SHORTCUT_BASE_ALIASES: Record<string, string> = { esc: "escape", return: "enter" };
-
-// Unset uses the defaults; any configured value is taken literally, so a list left with nothing
-// bindable disables the toggle instead of handing the default back.
-function resolveBtwShortcuts(raw: string | undefined, name: string, defaults: readonly KeyId[]): KeyId[] {
-  if (raw === undefined) return [...defaults];
-
-  const entries = raw.split(",").map((entry) => entry.trim().toLowerCase());
-  if (entries.every((entry) => !entry)) {
-    console.warn(`pi-btw: ${name} has no usable entries; the toggle is disabled.`);
-    return [];
-  }
-
-  const seen = new Set<KeyId>();
-  const shortcuts: KeyId[] = [];
-  // Refusals are reported apart from typos, so "escape" does not read as a misspelling.
-  const refused: string[] = [];
-  let rejected = false;
-  for (const entry of entries) {
-    if (!entry) {
-      rejected = true;
-      continue;
-    }
-    if (isReservedShortcut(entry)) {
-      refused.push(entry);
-      continue;
-    }
-    // Keep the typed order: pi's reserved-key check is exact-text, so a pi-identical spelling
-    // is still caught. A reordered one is not, and pi-tui still matches the same keypress.
-    const canonical = isValidShortcut(entry) ? canonicalShortcutKey(entry) : undefined;
-    if (canonical === undefined || seen.has(canonical)) {
-      rejected = true;
-      continue;
-    }
-    seen.add(canonical);
-    shortcuts.push(entry as KeyId);
-  }
-  if (rejected) {
-    console.warn(`pi-btw: ${name}: ignored empty, duplicate, or invalid entries.`);
-  }
-  if (refused.length > 0) {
-    console.warn(
-      `pi-btw: ${name}: skipped ${refused.join(", ")}; a base key needs ctrl, alt, or super unless it is an F-key, and shift alone does not count.`,
-    );
-  }
-  if (shortcuts.length === 0) {
-    console.warn(`pi-btw: ${name} has no usable entries; the toggle is disabled.`);
-    return [];
-  }
-  return shortcuts;
-}
-
-export function resolveBtwShortcutBindings(env: NodeJS.ProcessEnv = process.env): BtwShortcutBindings {
-  const focus = resolveBtwShortcuts(env[BTW_FOCUS_KEYS_ENV], BTW_FOCUS_KEYS_ENV, BTW_DEFAULT_FOCUS_SHORTCUTS);
-  const width = resolveBtwShortcuts(env[BTW_WIDTH_KEYS_ENV], BTW_WIDTH_KEYS_ENV, BTW_DEFAULT_WIDTH_SHORTCUTS);
-  const focusKeys = new Set(focus.map(canonicalShortcutKey));
-  const conflicts = width.filter((key) => focusKeys.has(canonicalShortcutKey(key)));
-  if (conflicts.length > 0) {
-    console.warn(`pi-btw: ${BTW_WIDTH_KEYS_ENV}: focus wins conflicting ${conflicts.join(", ")}.`);
-  }
-  const remainingWidth = width.filter((key) => !focusKeys.has(canonicalShortcutKey(key)));
-  // Conflicts can take the whole list, so say the toggle is gone rather than which key lost.
-  if (width.length > 0 && remainingWidth.length === 0) {
-    console.warn(`pi-btw: ${BTW_WIDTH_KEYS_ENV} has no usable entries; the toggle is disabled.`);
-  }
-  return { focus, width: remainingWidth };
-}
-
-// Grammar check: distinct recognized modifiers, then one base key. A modified "escape" is
-// invalid because pi-tui's matchesKey() refuses one, so it could never fire.
-export function isValidShortcut(candidate: string): boolean {
-  const segments = candidate.split("+");
-  const base = segments.pop();
-  if (base === undefined || !isValidShortcutBaseKey(base)) {
-    return false;
-  }
-  if (segments.length > 0 && (base === "esc" || base === "escape")) {
-    return false;
-  }
-
-  const seen = new Set<string>();
-  for (const segment of segments) {
-    if (!BTW_SHORTCUT_MODIFIERS.has(segment) || seen.has(segment)) {
-      return false;
-    }
-    seen.add(segment);
-  }
-
-  return true;
-}
-
-// Extension shortcuts run before the editor inserts text, so a bare key would make that
-// character untypeable or steal a key the overlay needs. Only F-keys are safe unmodified, and
-// "shift" alone does not count because "shift+h" is just "H".
-export function isReservedShortcut(candidate: string): boolean {
-  // Malformed entries are typos, not reservations.
-  if (!isValidShortcut(candidate)) return false;
-  const segments = candidate.split("+");
-  const base = segments.pop() ?? "";
-  if (segments.some((segment) => segment !== "shift")) return false;
-  return !BTW_SHORTCUT_FUNCTION_KEYS.has(base);
-}
-
-// Canonical modifier order with aliases folded, for de-duplication and list comparison only.
-function canonicalShortcutKey(entry: string): KeyId {
-  const segments = entry.split("+");
-  const base = segments.pop() as string;
-  const modifiers = BTW_SHORTCUT_MODIFIER_ORDER.filter((modifier) => segments.includes(modifier));
-  return [...modifiers, BTW_SHORTCUT_BASE_ALIASES[base] ?? base].join("+") as KeyId;
-}
-
-function isValidShortcutBaseKey(base: string): boolean {
-  if (base.length === 1) {
-    return /[a-z0-9]/.test(base) || BTW_SHORTCUT_SYMBOL_KEYS.has(base);
-  }
-  return BTW_SHORTCUT_SPECIAL_KEYS.has(base);
-}
-
-/** Formats a shortcut for display: modifiers capitalized. */
-export function formatShortcutLabel(shortcut: KeyId): string {
-  return shortcut
-    .split("+")
-    .map((segment) => {
-      switch (segment) {
-        case "ctrl":
-          return "Ctrl";
-        case "alt":
-          return "Alt";
-        case "shift":
-          return "Shift";
-        case "super":
-          return "Super";
-        default:
-          return segment;
-      }
-    })
-    .join("+");
-}
-
-export function getBtwPrimaryShortcutLabel(action: BtwShortcutAction, bindings: BtwShortcutBindings): string {
-  const primary = bindings[action][0];
-  return primary ? formatShortcutLabel(primary) : "";
-}
-
-export function buildBtwShortcutHint(bindings: BtwShortcutBindings): string {
-  const focus = getBtwPrimaryShortcutLabel("focus", bindings);
-  const width = getBtwPrimaryShortcutLabel("width", bindings);
-  // Esc leads the line; new toggle hints append after it in definition order.
-  return ["Esc", "↑↓ scroll", focus && `${focus} focus`, width && `${width} width`].filter(Boolean).join(" · ");
-}
-
 const BTW_SHORTCUT_BINDINGS = resolveBtwShortcutBindings();
 
 function matchesBtwShortcut(data: string, action: BtwShortcutAction): boolean {
   return BTW_SHORTCUT_BINDINGS[action].some((shortcut) => matchesKey(data, shortcut));
 }
 
-type BtwOverlayWidthMode = "window" | "full";
+export type BtwOverlayLayoutMode = "window" | "full";
+const BTW_LAYOUT_MODE_CYCLE: readonly BtwOverlayLayoutMode[] = ["window", "full"];
+
+function nextBtwPreset<T>(cycle: readonly T[], current: T): T {
+  const index = cycle.indexOf(current);
+  return cycle[(index + 1 + cycle.length) % cycle.length];
+}
 
 const BTW_SYSTEM_PROMPT = [
   "You are having an aside conversation with the user, separate from their main working session.",
@@ -1602,6 +1437,43 @@ function notify(ctx: ExtensionContext | ExtensionCommandContext, message: string
 
 /** Fixed overlay rows outside the transcript viewport (must match render() structure). */
 const BTW_OVERLAY_CHROME_LINES = 9;
+const BTW_MIN_TRANSCRIPT_ROWS = 1;
+const BTW_FRAME_ROWS = BTW_OVERLAY_CHROME_LINES + BTW_MIN_TRANSCRIPT_ROWS;
+/** Pi's top margin above an overlay, and the rows `full` height leaves free. */
+const BTW_TOP_MARGIN_ROWS = 1;
+/**
+ * Height presets: `percent` of the terminal, no shorter than `floor`, no taller than `max`
+ * when set, keeping `reservedRows` free for the main session (the top margin included).
+ */
+const BTW_HEIGHT_PRESETS: Record<
+  BtwOverlayLayoutMode,
+  { percent: number; floor: number; max?: number; reservedRows: number }
+> = {
+  // The second reserved row keeps one row of the main session visible under the dialog.
+  // 32 rows is the old cap, kept so the default window height does not change on tall terminals.
+  window: { percent: 78, floor: 18, max: 32, reservedRows: BTW_TOP_MARGIN_ROWS + 1 },
+  // 100% of the terminal always exceeds the ceiling (rows - top margin), so on terminals that
+  // can hold the frame `percent` and `floor` never bind: `full` is simply the ceiling. Below
+  // that, `floor` keeps the dialog at the frame minimum.
+  full: { percent: 100, floor: BTW_FRAME_ROWS, reservedRows: BTW_TOP_MARGIN_ROWS },
+};
+
+/** Rows a dialog of `dialogHeight` can give the completion menu while keeping a transcript row. */
+function getBtwMenuRowBudget(dialogHeight: number): number {
+  return Math.max(0, dialogHeight - BTW_OVERLAY_CHROME_LINES - BTW_MIN_TRANSCRIPT_ROWS);
+}
+
+/** Rows the dialog occupies for `mode`; below BTW_FRAME_ROWS the terminal cannot hold the frame. */
+export function getBtwDialogRows(mode: BtwOverlayLayoutMode, terminalRows?: number): number {
+  const rows = typeof terminalRows === "number" && Number.isFinite(terminalRows) && terminalRows > 0
+    ? Math.floor(terminalRows) : 30;
+  const preset = BTW_HEIGHT_PRESETS[mode];
+  const ceiling = Math.max(BTW_FRAME_ROWS, rows - preset.reservedRows);
+  const limit = preset.max === undefined ? ceiling : Math.min(ceiling, preset.max);
+  const requested = Math.floor((rows * preset.percent) / 100);
+  return Math.min(limit, Math.max(Math.min(preset.floor, limit), requested));
+}
+
 /** Indent applied to transcript block bodies. */
 const BTW_BLOCK_INDENT = "    ";
 // Collapsed tool results preview this many wrapped rows, for every tool. Upstream
@@ -1649,13 +1521,15 @@ export class BtwOverlayComponent extends Container implements Focusable {
   private readonly readTranscriptEntries: () => BtwTranscript;
   private readonly getStatus: () => string | null;
   private readonly getMode: () => BtwThreadMode;
-  private readonly getWidthMode: () => BtwOverlayWidthMode;
+  private readonly getWidthMode: () => BtwOverlayLayoutMode;
+  private readonly getHeightMode: () => BtwOverlayLayoutMode;
   private readonly getWorkspaceLabel: () => string;
   private readonly getHideThinkingBlock: () => boolean;
   private readonly onSubmitCallback: (value: string) => void;
   private readonly onDismissCallback: () => void;
   private readonly onUnfocusCallback: () => void;
   private readonly onToggleWidthCallback: () => void;
+  private readonly onToggleHeightCallback: () => void;
   private readonly tui: TUI;
   private readonly theme: ExtensionContext["ui"]["theme"];
   private readonly markdownTheme: MarkdownTheme;
@@ -1709,13 +1583,15 @@ export class BtwOverlayComponent extends Container implements Focusable {
     readTranscriptEntries: () => BtwTranscript,
     getStatus: () => string | null,
     getMode: () => BtwThreadMode,
-    getWidthMode: () => BtwOverlayWidthMode,
+    getWidthMode: () => BtwOverlayLayoutMode,
     onSubmit: (value: string) => void,
     onDismiss: () => void,
     onUnfocus: () => void,
     onToggleWidth: () => void,
     getWorkspaceLabel: () => string = () => "local",
     getHideThinkingBlock: () => boolean = () => false,
+    getHeightMode: () => BtwOverlayLayoutMode = () => "window",
+    onToggleHeight: () => void = () => {},
   ) {
     super();
     this.tui = tui;
@@ -1730,12 +1606,14 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.getStatus = getStatus;
     this.getMode = getMode;
     this.getWidthMode = getWidthMode;
+    this.getHeightMode = getHeightMode;
     this.getWorkspaceLabel = getWorkspaceLabel;
     this.getHideThinkingBlock = getHideThinkingBlock;
     this.onSubmitCallback = onSubmit;
     this.onDismissCallback = onDismiss;
     this.onUnfocusCallback = onUnfocus;
     this.onToggleWidthCallback = onToggleWidth;
+    this.onToggleHeightCallback = onToggleHeight;
 
     this.input = new Input();
     this.input.onSubmit = (value) => {
@@ -1790,8 +1668,12 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
   private handleCompletionInput(data: string): boolean {
     this.updateCompletions();
+    // Gate on the matches, not the menu rows: a dialog too short to paint the menu still completes.
     if (!this.completionItems.length || this.keybindings.matches(data, "app.clear")) return false;
     if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
+      // With no visible menu row, arrows scroll the transcript instead of steering an unseen
+      // highlight that Tab/Enter would still complete.
+      if (getBtwMenuRowBudget(this.getDialogHeight()) === 0) return false;
       const delta = matchesKey(data, Key.up) ? -1 : 1;
       this.completionIndex = (this.completionIndex + delta + this.completionItems.length) % this.completionItems.length;
     } else if (matchesKey(data, Key.tab) || (matchesKey(data, Key.enter)
@@ -1807,10 +1689,18 @@ export class BtwOverlayComponent extends Container implements Focusable {
     return true;
   }
 
-  private completionRows(): string[] {
+  /** Visible menu rows for the remaining budget; empty when no row fits or nothing matches. */
+  private completionMenuRows(menuBudget: number): string[] {
     this.updateCompletions();
-    const start = Math.max(0, this.completionIndex - 4);
-    return this.completionItems.slice(start, start + 5).map((command, index) => {
+    const count = Math.min(5, menuBudget, this.completionItems.length);
+    if (count === 0) {
+      return [];
+    }
+    const start = Math.min(
+      Math.max(0, this.completionIndex - (count - 1)),
+      Math.max(0, this.completionItems.length - count),
+    );
+    return this.completionItems.slice(start, start + count).map((command, index) => {
       const selected = start + index === this.completionIndex;
       return this.theme.fg(selected ? "accent" : "dim",
         `${selected ? "→" : " "} /${command.name}  ${command.description}`);
@@ -1867,8 +1757,8 @@ export class BtwOverlayComponent extends Container implements Focusable {
   }
 
   private getDialogHeight(): number {
-    const terminalRows = process.stdout.rows ?? 30;
-    return Math.max(18, Math.min(32, Math.floor(terminalRows * 0.78)));
+    // Pi slices the render to a maxHeight it resolves from the same terminal, so read its rows.
+    return getBtwDialogRows(this.getHeightMode(), this.tui.terminal?.rows ?? process.stdout.rows);
   }
 
   private scrollTranscript(delta: number): void {
@@ -1953,6 +1843,11 @@ export class BtwOverlayComponent extends Container implements Focusable {
       return;
     }
 
+    if (matchesBtwShortcut(data, "height")) {
+      this.onToggleHeightCallback();
+      return;
+    }
+
     // Overlay-scoped folds, on the same action ids the main session binds (ctrl+t
     // for thinking, ctrl+o for tool output): each toggles one kind of block here,
     // decoupled from follow.
@@ -2016,9 +1911,13 @@ export class BtwOverlayComponent extends Container implements Focusable {
     }
     const { rows: wrappedRows, refs } = this.wrapTranscript(innerWidth);
     const dialogHeight = this.getDialogHeight();
-    const chromeHeight = BTW_OVERLAY_CHROME_LINES;
-    const completionRows = this.completionRows();
-    const transcriptHeight = Math.max(1, dialogHeight - chromeHeight - completionRows.length);
+    const menuRows = this.completionMenuRows(getBtwMenuRowBudget(dialogHeight));
+    // The menu budget already leaves a transcript row; the clamp is an invariant fallback,
+    // not the normal path.
+    const transcriptHeight = Math.max(
+      BTW_MIN_TRANSCRIPT_ROWS,
+      dialogHeight - BTW_OVERLAY_CHROME_LINES - menuRows.length,
+    );
     this.transcriptViewportHeight = transcriptHeight;
 
     const maxScroll = Math.max(0, wrappedRows.length - transcriptHeight);
@@ -2072,7 +1971,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
     lines.push(this.ruleLine(innerWidth));
     lines.push(this.frameLine(this.theme.fg("warning", this.statusTextValue.trim()), innerWidth));
-    for (const row of completionRows) lines.push(this.frameLine(row, innerWidth));
+    for (const row of menuRows) lines.push(this.frameLine(row, innerWidth));
     lines.push(this.inputFrameLine(dialogWidth));
     lines.push(this.frameLine(this.theme.fg("dim", this.hintsTextValue.trim()), innerWidth));
     lines.push(this.borderLine(innerWidth, "bottom"));
@@ -2175,7 +2074,8 @@ export default function (pi: ExtensionAPI) {
   let transcriptState = createEmptyTranscriptState();
   let overlayStatus: string | null = null;
   let overlayDraft = "";
-  let overlayWidthMode: BtwOverlayWidthMode = "window";
+  let overlayWidthMode: BtwOverlayLayoutMode = "window";
+  let overlayHeightMode: BtwOverlayLayoutMode = "window";
   let overlayRuntime: OverlayRuntime | null = null;
   let lastUiContext: ExtensionContext | ExtensionCommandContext | null = null;
   let activeBtwSession: BtwSessionRuntime | null = null;
@@ -2242,21 +2142,28 @@ export default function (pi: ExtensionAPI) {
   function getOverlayOptions(): OverlayOptions {
     const base: OverlayOptions = {
       minWidth: 72,
-      maxHeight: "78%",
+      // Ceiling only: getBtwDialogRows keeps the dialog under it, so a shrink does not slice the
+      // bottom rule on any terminal tall enough for the frame (11+ rows); shorter ones still clip.
+      maxHeight: "100%",
       anchor: "top-center",
       nonCapturing: true,
     };
+    const margin = { top: BTW_TOP_MARGIN_ROWS };
     if (overlayWidthMode === "full") {
-      // Edge-to-edge so a terminal Shift+drag selection captures only the
-      // dialog's own text — nothing from the main screen sits beside it.
-      return { ...base, width: "100%", margin: { top: 1 } };
+      // Edge-to-edge so a Shift+drag selection captures only the dialog's own text.
+      return { ...base, width: "100%", margin };
     }
-    // Framed "window" look: narrower, inset from the terminal edges.
-    return { ...base, width: "78%", margin: { top: 1, left: 2, right: 2 } };
+    return { ...base, width: "78%", margin: { ...margin, left: 2, right: 2 } };
+  }
+
+  /** ` <key> <text>` for a toggle status line; blank when that toggle has no key left. */
+  function shortcutHint(action: BtwShortcutAction, text: string): string {
+    const hint = getBtwShortcutToggleHint(action, text, BTW_SHORTCUT_BINDINGS);
+    return hint ? ` ${hint}` : "";
   }
 
   async function toggleOverlayWidth(ctx: ExtensionContext | ExtensionCommandContext): Promise<void> {
-    overlayWidthMode = overlayWidthMode === "window" ? "full" : "window";
+    overlayWidthMode = nextBtwPreset(BTW_LAYOUT_MODE_CYCLE, overlayWidthMode);
 
     // overlayOptions is resolved once at showOverlay time, so a width change
     // requires tearing down and re-opening the overlay. The close path persists
@@ -2269,13 +2176,22 @@ export default function (pi: ExtensionAPI) {
       overlayRuntime?.refresh?.();
     }
     // Blank when the width toggle has no key left: never name a key that cannot fire.
-    const widthLabel = getBtwPrimaryShortcutLabel("width", BTW_SHORTCUT_BINDINGS);
-    const restoreHint = widthLabel ? ` ${widthLabel} to restore the window.` : "";
-    const expandHint = widthLabel ? ` ${widthLabel} switches to full-width for clean copy selection.` : "";
+    const restoreHint = shortcutHint("width", "to restore the window.");
+    const expandHint = shortcutHint("width", "switches to full-width for clean copy selection.");
     setOverlayStatus(
       overlayWidthMode === "full"
         ? `Full-width mode. Shift+drag now selects only the dialog.${restoreHint}`
         : `Window mode.${expandHint}`,
+      ctx,
+    );
+  }
+
+  function toggleOverlayHeight(ctx: ExtensionContext | ExtensionCommandContext): void {
+    overlayHeightMode = nextBtwPreset(BTW_LAYOUT_MODE_CYCLE, overlayHeightMode);
+    setOverlayStatus(
+      overlayHeightMode === "full"
+        ? `Full height.${shortcutHint("height", "to restore the window height.")}`
+        : `Window height.${shortcutHint("height", "expands to the full height.")}`,
       ctx,
     );
   }
@@ -2791,6 +2707,8 @@ export default function (pi: ExtensionAPI) {
             },
             () => activeBtwSession?.workspace?.label ?? "local",
             () => readMainHideThinkingBlock(pi),
+            () => overlayHeightMode,
+            () => toggleOverlayHeight(ctx),
           );
 
           overlay.focused = runtime.handle?.isFocused() ?? true;
@@ -3637,25 +3555,37 @@ export default function (pi: ExtensionAPI) {
     dismissOverlay();
   });
 
-  for (const shortcut of BTW_SHORTCUT_BINDINGS.focus) {
-    pi.registerShortcut(shortcut, {
+  // Registered with pi so a toggle still fires while the overlay is open but unfocused.
+  const shortcutToggles: Record<BtwShortcutAction, { description: string; run: () => void | Promise<void> }> = {
+    focus: {
       description: "Toggle BTW overlay focus while leaving it open.",
-      handler: async (_ctx) => {
-        toggleOverlayFocus();
-      },
-    });
-  }
-
-  for (const shortcut of BTW_SHORTCUT_BINDINGS.width) {
-    pi.registerShortcut(shortcut, {
+      run: toggleOverlayFocus,
+    },
+    width: {
       description: "Toggle the BTW overlay between window and full-width layouts.",
-      handler: async () => {
-        if (!overlayRuntime || !lastUiContext) {
-          return;
-        }
-        await toggleOverlayWidth(lastUiContext);
+      run: () => {
+        if (overlayRuntime && lastUiContext) return toggleOverlayWidth(lastUiContext);
       },
-    });
+    },
+    height: {
+      description: "Toggle the BTW overlay between its window and full heights.",
+      run: () => {
+        if (overlayRuntime && lastUiContext) toggleOverlayHeight(lastUiContext);
+      },
+    },
+  };
+  // Iterate the spec list rather than the object keys so registration follows the same order as
+  // the conflict priority.
+  for (const { action } of BTW_SHORTCUT_TOGGLES) {
+    const { description, run } = shortcutToggles[action];
+    for (const shortcut of BTW_SHORTCUT_BINDINGS[action]) {
+      pi.registerShortcut(shortcut, {
+        description,
+        handler: async () => {
+          await run();
+        },
+      });
+    }
   }
 
   for (const command of BTW_COMMANDS) {

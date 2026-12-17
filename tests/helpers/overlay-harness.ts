@@ -23,6 +23,7 @@ export const plainTheme = {
 export type OverlayOptions = {
   tui?: TUI;
   widthMode?: "window" | "full";
+  heightMode?: "window" | "full";
   /** false = thinking renders expanded, like a main session that shows thinking. */
   hideThinkingBlock?: boolean;
   /** Live main-session setting, for tests that change it while the overlay is open. */
@@ -66,7 +67,19 @@ export function makeOverlay(options: OverlayOptions = {}): BtwOverlayComponent {
   const hideThinkingBlock = options.hideThinkingBlockSource ?? (() => options.hideThinkingBlock ?? true);
 
   return new BtwOverlayComponent(
-    options.tui ?? ({ mode: "fullscreen", requestRender: vi.fn(), terminal: { write: vi.fn() } } as unknown as TUI),
+    options.tui ??
+      ({
+        mode: "fullscreen",
+        requestRender: vi.fn(),
+        // The overlay reads the live terminal first, so the fake reports the pinned rows instead
+        // of leaving the field off and routing every height test through the stdout fallback.
+        terminal: {
+          write: vi.fn(),
+          get rows() {
+            return process.stdout.rows;
+          },
+        },
+      } as unknown as TUI),
     options.theme ?? plainTheme,
     options.keybindings ?? foldKeybindings(options),
     options.readEntries ?? (() => transcriptEntries),
@@ -79,6 +92,8 @@ export function makeOverlay(options: OverlayOptions = {}): BtwOverlayComponent {
     () => {},
     () => "local",
     hideThinkingBlock,
+    () => options.heightMode ?? "window",
+    () => {},
   );
 }
 
@@ -150,12 +165,29 @@ export function twoTurnThinkingThread(): any[] {
   ];
 }
 
+/** Overrides process.stdout.rows for the current test; pinTerminalRows() restores it. */
+export function setTerminalRows(rows: number): void {
+  Object.defineProperty(process.stdout, "rows", { value: rows, configurable: true });
+}
+
+/** Runs `fn` with process.stdout.rows overridden and restores the original descriptor after. */
+export function withTerminalRows<T>(rows: number, fn: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(process.stdout, "rows");
+  setTerminalRows(rows);
+  try {
+    return fn();
+  } finally {
+    if (original) Object.defineProperty(process.stdout, "rows", original);
+    else Reflect.deleteProperty(process.stdout, "rows");
+  }
+}
+
 /** Pins process.stdout.rows for the calling suite; see the module comment. */
 export function pinTerminalRows(rows = 30): void {
   let original: PropertyDescriptor | undefined;
   beforeEach(() => {
     original = Object.getOwnPropertyDescriptor(process.stdout, "rows");
-    Object.defineProperty(process.stdout, "rows", { value: rows, configurable: true });
+    setTerminalRows(rows);
   });
   afterEach(() => {
     if (original) Object.defineProperty(process.stdout, "rows", original);
