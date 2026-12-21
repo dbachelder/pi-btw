@@ -2,18 +2,22 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.11.1] - 2026-12-21
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0, and with Pi-Bolt 1.5.0.
+
+Thanks @WhiCCX0 for the report and the measurements!
 
 ### Added
 - `package.json` declares `"messages": "read-only"`, so Pi-Bolt hands pi-btw the conversation's
   own messages instead of deep-copying the whole conversation before every request. Upstream
-  Pi ignores the key. (#89)
+  Pi ignores the key. (#90, fixes #89)
 
 ### Fixed
 - Extensions loaded into BTW child sessions (`extensions` and `providerExtensions` in `btw.json`)
   get copies of the main session's messages, so one that edits the messages it is handed, for
   example in `session_before_compact` during `/btw:compact`, no longer changes the main
-  conversation. Children without extensions still share the messages, uncopied. (#89)
+  conversation. Children without extensions still share the messages, uncopied. (#90)
 
 ## [0.11.0] - 2026-12-17
 
