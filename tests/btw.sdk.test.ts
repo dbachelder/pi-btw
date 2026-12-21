@@ -365,6 +365,28 @@ describe("BTW commands with the real Pi SDK", () => {
     expect(JSON.stringify(requests.at(-1)!.messages)).toContain("parent follow-up sentinel");
   });
 
+  it("keeps child extensions from changing the main session's messages", async () => {
+    const { sessionManager, command } = await fixture();
+    const agentDir = process.env.PI_CODING_AGENT_DIR!;
+    const mutator = join(agentDir, "mutator.ts");
+    // Compaction hands child extensions the seeded messages in place.
+    await writeFile(mutator, `
+      export default function(pi) {
+        pi.on('session_before_compact', (event) => {
+          for (const message of event.preparation.messagesToSummarize) message.childTouched = true;
+        });
+      }
+    `);
+    await writeFile(join(agentDir, "btw.json"), JSON.stringify({ extensions: [mutator] }));
+    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
+    const before = structuredClone(sessionManager.getEntries());
+
+    await command("btw", "child question sentinel");
+    await command("btw:compact", "");
+
+    expect(sessionManager.getEntries().slice(0, before.length)).toEqual(before);
+  });
+
   it("cannot use a session-bound provider without its provider extension", async () => {
     const { command, receiptRequests, btwAnswers } = await fixture(false, false, "unconfigured");
     await command("btw", "child question sentinel");
