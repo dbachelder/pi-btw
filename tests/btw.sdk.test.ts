@@ -217,7 +217,16 @@ async function fixture(withExtension = false, withToolHistory = false, receiptPr
   };
   const btwAnswers = () => sessionManager.getEntries().flatMap((entry) =>
     entry.type === "custom" && entry.customType === "btw-thread-entry" ? [(entry.data as { answer: string }).answer] : []);
-  return { sessionManager, requests, receiptRequests, btwAnswers, command, marker, parentAnswers, parentPrompt };
+  return { session, sessionManager, requests, receiptRequests, btwAnswers, command, marker, parentAnswers, parentPrompt };
+}
+
+function deepFreeze<T>(value: T, seen = new Set<object>()): T {
+  if (value && typeof value === "object" && !seen.has(value)) {
+    seen.add(value);
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child, seen);
+  }
+  return value;
 }
 
 describe("BTW commands with the real Pi SDK", () => {
@@ -317,6 +326,65 @@ describe("BTW commands with the real Pi SDK", () => {
     await command("btw:summarize", "");
     expect(requests.at(-1)!.tools).toEqual([]);
     expect(await readFile(marker, "utf8")).toBe("start\nstop\n");
+  });
+
+  // package.json declares `pi.messages: "read-only"`, so hosts that honor it (Pi-Bolt) hand BTW
+  // the conversation's own message objects. Child sessions are seeded with those objects, so
+  // freezing them makes any in-place change by BTW or its child sessions throw.
+  it("never changes the main session's messages or entries", async () => {
+    const { session, sessionManager, command, requests, btwAnswers } = await fixture(true);
+    // Child sessions read the agent dir's settings; keep almost nothing so /btw:compact summarizes.
+    await writeFile(join(process.env.PI_CODING_AGENT_DIR!, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
+    // A saved note puts a btw-note custom message in the parent for the context handler.
+    await command("btw", "--save saved question");
+    const before = structuredClone(sessionManager.getEntries());
+    deepFreeze(sessionManager.getEntries());
+    // The seed falls back silently when reading the parent context throws, so a write to a frozen
+    // message would surface only as a child request without the parent context.
+    const expectParentContext = () => expect(JSON.stringify(requests.at(-1)!.messages)).toContain("parent context sentinel");
+
+    await command("btw:new", "seeded question");
+    expectParentContext();
+    await command("btw", "use lookup");
+    const beforeCompact = requests.length;
+    await command("btw:compact", "");
+    expect(requests.length).toBeGreaterThan(beforeCompact);
+    await command("btw:ask", "read-only question");
+    expectParentContext();
+    await command("btw:tangent", "tangent question");
+    await command("btw:new", "inject question");
+    await command("btw:inject", "");
+    await session.waitForIdle();
+    await command("btw:new", "summarize question");
+    await command("btw:summarize", "");
+    await session.waitForIdle();
+    await session.prompt("parent follow-up sentinel");
+
+    expect(sessionManager.getEntries().slice(0, before.length)).toEqual(before);
+    expect(btwAnswers()).toHaveLength(7);
+    expect(JSON.stringify(requests.at(-1)!.messages)).toContain("parent follow-up sentinel");
+  });
+
+  it("keeps child extensions from changing the main session's messages", async () => {
+    const { sessionManager, command } = await fixture();
+    const agentDir = process.env.PI_CODING_AGENT_DIR!;
+    const mutator = join(agentDir, "mutator.ts");
+    // Compaction hands child extensions the seeded messages in place.
+    await writeFile(mutator, `
+      export default function(pi) {
+        pi.on('session_before_compact', (event) => {
+          for (const message of event.preparation.messagesToSummarize) message.childTouched = true;
+        });
+      }
+    `);
+    await writeFile(join(agentDir, "btw.json"), JSON.stringify({ extensions: [mutator] }));
+    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
+    const before = structuredClone(sessionManager.getEntries());
+
+    await command("btw", "child question sentinel");
+    await command("btw:compact", "");
+
+    expect(sessionManager.getEntries().slice(0, before.length)).toEqual(before);
   });
 
   it("cannot use a session-bound provider without its provider extension", async () => {

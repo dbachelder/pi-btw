@@ -4903,21 +4903,22 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
 
   it("context filtering excludes BTW notes from main-session context while leaving non-BTW messages intact", async () => {
     const harness = createHarness();
-    const results = await harness.runEvent("context", {
-      messages: [
-        { role: "user", content: [{ type: "text", text: "keep me" }] },
-        { role: "custom", customType: "btw-note", content: "drop me" },
-        { role: "assistant", content: [{ type: "text", text: "keep assistant" }] },
-      ],
-    });
+    const user = { role: "user", content: [{ type: "text", text: "keep me" }] };
+    const assistant = { role: "assistant", content: [{ type: "text", text: "keep assistant" }] };
+    // Read-only messages (package.json `pi.messages`): the handler gets the conversation's own
+    // objects, so it must return them untouched rather than edit or copy them.
+    const messages = [user, { role: "custom", customType: "btw-note", content: "drop me" }, assistant];
+    for (const message of messages) {
+      for (const block of Array.isArray(message.content) ? message.content : []) Object.freeze(block);
+      Object.freeze(message.content);
+      Object.freeze(message);
+    }
+    const results = await harness.runEvent("context", { messages });
 
     expect(results).toHaveLength(1);
-    expect(results[0]).toEqual({
-      messages: [
-        { role: "user", content: [{ type: "text", text: "keep me" }] },
-        { role: "assistant", content: [{ type: "text", text: "keep assistant" }] },
-      ],
-    });
+    expect((results[0] as { messages: unknown[] }).messages).toHaveLength(2);
+    expect((results[0] as { messages: unknown[] }).messages[0]).toBe(user);
+    expect((results[0] as { messages: unknown[] }).messages[1]).toBe(assistant);
   });
 
   it("keeps every overlay line within the supplied width when the draft is longer than the terminal", async () => {

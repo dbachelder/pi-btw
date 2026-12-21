@@ -2524,7 +2524,11 @@ export default function (pi: ExtensionAPI) {
 
     // The session manager is the source of provider context. Seed it before
     // creating the AgentSession so its initial context includes these messages.
-    for (const message of seedMessages) {
+    // The seed holds the main session's own message objects. Child extensions make no
+    // read-only promise (session_before_compact hands them these messages in place), so
+    // they get copies; without them the child runs only Pi's built-ins, which keep
+    // messages read-only, and the seed can skip the copy.
+    for (const message of extensionResources ? structuredClone(seedMessages) : seedMessages) {
       sessionManager.appendMessage(message);
     }
 
