@@ -33,7 +33,7 @@ Development dependencies target Pi 1.5.0. CI runs the tests and typecheck
 against the locked dependencies, Pi 0.85.1, and the latest published Pi release
 on each PR and weekly. Pi 1.5.0 requires Node.js 22.19.0 or newer.
 
-### From npm (after publish)
+### From npm
 
 ```bash
 pi install npm:pi-btw
