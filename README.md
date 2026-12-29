@@ -1,5 +1,9 @@
 # pi-btw
 
+[![CI](https://github.com/dbachelder/pi-btw/actions/workflows/ci.yml/badge.svg)](https://github.com/dbachelder/pi-btw/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/pi-btw.svg)](https://www.npmjs.com/package/pi-btw)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A small [pi](https://github.com/earendil-works/pi-mono) extension that adds a `/btw` side conversation channel.
 
 `/btw` opens a real pi sub-session with coding-tool access, and it runs immediately even while the main agent is still busy.
