@@ -45,7 +45,13 @@ import {
   type TUI,
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import { loadBtwExtensionResources, readBtwExtensionSources, readBtwProviderExtensionSources, readBtwWorkspaceMode } from "./btw-extension-tools";
+import {
+  loadBtwExtensionResources,
+  readBtwDefaultModel,
+  readBtwExtensionSources,
+  readBtwProviderExtensionSources,
+  readBtwWorkspaceMode,
+} from "./btw-extension-tools";
 import {
   BTW_SHORTCUT_TOGGLES,
   buildBtwShortcutHint,
@@ -145,17 +151,21 @@ type BtwThinkingOverrideDetails =
   | { timestamp: number; action: "set"; thinkingLevel: SessionThinkingLevel }
   | { timestamp: number; action: "clear" };
 
+/** override: /btw:model in this session; default: "model" in btw.json; main: the main thread's model. */
+type BtwModelSource = "override" | "default" | "main" | "none";
+
 type ResolvedBtwModel = {
   model: SessionModel | null;
-  source: "override" | "main" | "none";
-  configuredOverride: SessionModel | null;
+  source: BtwModelSource;
+  /** The btw.json that supplied the model when source is "default". */
+  configPath?: string;
   fallbackReason?: string;
 };
 
 type ResolvedBtwSettings = {
   model: SessionModel | null;
-  modelSource: "override" | "main" | "none";
-  configuredModelOverride: SessionModel | null;
+  modelSource: BtwModelSource;
+  modelConfigPath?: string;
   thinkingLevel: SessionThinkingLevel;
   thinkingSource: "override" | "main";
   fallbackReason?: string;
@@ -2360,59 +2370,54 @@ export default function (pi: ExtensionAPI) {
     await dismissOverlaySession();
   }
 
+  /**
+   * Precedence: this session's /btw:model override, then "model" in btw.json, then the
+   * main thread's model. A candidate that is missing or has no credentials is skipped
+   * with a warning that names the model BTW falls back to.
+   */
   async function resolveBtwModel(
     ctx: ExtensionCommandContext,
     notifyOnFallback = false,
   ): Promise<ResolvedBtwModel> {
+    const problems: string[] = [];
+    const resolved = (result: ResolvedBtwModel, fallbackTo: string): ResolvedBtwModel => {
+      if (problems.length === 0) return result;
+      const fallbackReason = `${problems.join(" ")} ${fallbackTo}`;
+      if (notifyOnFallback) notify(ctx, fallbackReason, "warning");
+      return { ...result, fallbackReason };
+    };
+    const usable = async (model: SessionModel) =>
+      hasUsableModelAuth(ctx, model, await ctx.modelRegistry.getApiKeyAndHeaders(model));
+
     if (btwModelOverride) {
-      const auth = await ctx.modelRegistry.getApiKeyAndHeaders(btwModelOverride);
-      if (hasUsableModelAuth(ctx, btwModelOverride, auth)) {
-        return {
-          model: btwModelOverride,
-          source: "override",
-          configuredOverride: btwModelOverride,
-        };
-      }
+      if (await usable(btwModelOverride)) return { model: btwModelOverride, source: "override" };
+      problems.push(`Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials.`);
+    }
 
-      const fallbackReason = ctx.model
-        ? `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials. Falling back to main model ${formatModelRef(
-            ctx.model,
-          )}.`
-        : `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials, and no main model is active.`;
-      if (notifyOnFallback) {
-        notify(ctx, fallbackReason, "warning");
+    let configured: Awaited<ReturnType<typeof readBtwDefaultModel>>;
+    try {
+      configured = await readBtwDefaultModel({ cwd: ctx.cwd, agentDir: getAgentDir(), projectTrusted: ctx.isProjectTrusted() });
+    } catch (error) {
+      problems.push(`Could not read the BTW default model: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (configured) {
+      const model = ctx.modelRegistry.find(configured.provider, configured.id);
+      if (!model) {
+        problems.push(`BTW default model ${configured.provider}/${configured.id} from ${configured.configPath} is not a known model.`);
+      } else if (!(await usable(model))) {
+        problems.push(`BTW default model ${formatModelRef(model)} from ${configured.configPath} has no credentials.`);
+      } else {
+        return resolved(
+          { model, source: "default", configPath: configured.configPath },
+          `Falling back to BTW default model ${formatModelRef(model)}.`,
+        );
       }
-
-      if (ctx.model) {
-        return {
-          model: ctx.model,
-          source: "main",
-          configuredOverride: btwModelOverride,
-          fallbackReason,
-        };
-      }
-
-      return {
-        model: null,
-        source: "none",
-        configuredOverride: btwModelOverride,
-        fallbackReason,
-      };
     }
 
     if (ctx.model) {
-      return {
-        model: ctx.model,
-        source: "main",
-        configuredOverride: null,
-      };
+      return resolved({ model: ctx.model, source: "main" }, `Falling back to main model ${formatModelRef(ctx.model)}.`);
     }
-
-    return {
-      model: null,
-      source: "none",
-      configuredOverride: null,
-    };
+    return resolved({ model: null, source: "none" }, "No main model is active.");
   }
 
   async function resolveBtwSettings(
@@ -2425,7 +2430,7 @@ export default function (pi: ExtensionAPI) {
     return {
       model: resolvedModel.model,
       modelSource: resolvedModel.source,
-      configuredModelOverride: resolvedModel.configuredOverride,
+      modelConfigPath: resolvedModel.configPath,
       thinkingLevel,
       thinkingSource: btwThinkingOverride ? "override" : "main",
       fallbackReason: resolvedModel.fallbackReason,
@@ -2434,18 +2439,17 @@ export default function (pi: ExtensionAPI) {
 
   function describeResolvedModel(settings: ResolvedBtwSettings): string {
     if (!settings.model) {
-      if (settings.configuredModelOverride && settings.fallbackReason) {
-        return `BTW model unavailable. ${settings.fallbackReason}`;
-      }
-      return "BTW model unavailable. No active model selected.";
+      return `BTW model unavailable. ${settings.fallbackReason ?? "No active model selected."}`;
     }
 
     const source =
       settings.modelSource === "override"
         ? "override"
-        : settings.configuredModelOverride
-          ? "inherited fallback"
-          : "inherits main thread";
+        : settings.modelSource === "default"
+          ? `default from ${settings.modelConfigPath}`
+          : settings.fallbackReason
+            ? "inherited fallback"
+            : "inherits main thread";
     return `BTW model: ${formatModelRef(settings.model)} (${source}).${
       settings.fallbackReason ? ` ${settings.fallbackReason}` : ""
     }`;
@@ -2467,7 +2471,7 @@ export default function (pi: ExtensionAPI) {
     const settings = await resolveBtwSettings(ctx);
     const message = nextModel
       ? `BTW model override set to ${formatModelRef(nextModel)}.`
-      : "BTW model override cleared. BTW now inherits the main thread model.";
+      : "BTW model override cleared.";
     setOverlayStatus(message, ctx);
     notify(ctx, `${message} ${describeResolvedModel(settings)}`, "info");
   }

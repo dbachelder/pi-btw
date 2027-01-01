@@ -11,7 +11,13 @@ import {
   type AgentSession,
   type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
-import { loadBtwExtensionResources, readBtwExtensionSources, readBtwProviderExtensionSources, readBtwWorkspaceMode } from "../extensions/btw-extension-tools";
+import {
+  loadBtwExtensionResources,
+  readBtwDefaultModel,
+  readBtwExtensionSources,
+  readBtwProviderExtensionSources,
+  readBtwWorkspaceMode,
+} from "../extensions/btw-extension-tools";
 
 const roots: string[] = [];
 const sessions: AgentSession[] = [];
@@ -122,6 +128,32 @@ describe("BTW extension config", () => {
     await write(join(options.cwd, ".pi", "btw.json"), '{}');
     await expect(readBtwProviderExtensionSources(options)).rejects.toThrow('"providerExtensions" must be an array');
   });
+
+  it("reads the default model, letting a trusted project replace the global one", async () => {
+    const options = await fixture();
+    const globalPath = join(options.agentDir, "btw.json");
+    const projectPath = join(options.cwd, ".pi", "btw.json");
+    expect(await readBtwDefaultModel(options)).toBeUndefined();
+    await write(globalPath, '{"model":{"provider":" anthropic ","id":"claude-haiku"},"extensions":123}');
+    expect(await readBtwDefaultModel(options)).toEqual({ provider: "anthropic", id: "claude-haiku", configPath: globalPath });
+    await expect(readBtwExtensionSources(options)).rejects.toThrow("extensions");
+    await write(projectPath, '{"extensions":[]}');
+    expect(await readBtwDefaultModel(options)).toEqual({ provider: "anthropic", id: "claude-haiku", configPath: globalPath });
+    await write(projectPath, '{"model":{"provider":"openrouter","id":"openai/gpt-5-mini"}}');
+    expect(await readBtwDefaultModel(options)).toEqual({ provider: "openrouter", id: "openai/gpt-5-mini", configPath: projectPath });
+    expect(await readBtwDefaultModel({ ...options, projectTrusted: false })).toEqual({
+      provider: "anthropic", id: "claude-haiku", configPath: globalPath,
+    });
+  });
+
+  it.each(['"anthropic/claude"', '{}', '{"provider":"anthropic"}', '{"provider":"anthropic","id":" "}', '{"provider":"a","id":"b","api":"c"}', 'null'])(
+    "rejects an invalid model %s", async (model) => {
+      const options = await fixture();
+      const path = join(options.agentDir, "btw.json");
+      await write(path, `{"model":${model}}`);
+      await expect(readBtwDefaultModel(options)).rejects.toThrow(`Invalid BTW config ${path}: "model" must be`);
+    },
+  );
 
   it("rejects unsupported workspace values", async () => {
     const options = await fixture();
