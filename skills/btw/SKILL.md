@@ -164,6 +164,8 @@ Recommend:
 
 Use these when the main thread should keep its current model or thinking level, but BTW should run with a different cost/speed profile.
 
+`/btw:model` lasts for the current session. To make a BTW model the default in every session, set `"model": {"provider": "<provider>", "id": "<model>"}` in `~/.pi/agent/btw.json`. A session override still wins over it.
+
 ## Recommendation rules
 
 - Prefer `/btw` over normal chat when the user explicitly wants a side conversation.

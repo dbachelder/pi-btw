@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+- A default BTW model for every session, new or resumed, set with `"model": {"provider", "id"}`
+  in `~/.pi/agent/btw.json` or a trusted project's `.pi/btw.json`. BTW uses this session's
+  `/btw:model` override first, then this default, then the main thread's model. `/btw:model`
+  says which one is in effect, and a model that is unknown or has no credentials is skipped
+  with a warning naming the fallback. (fixes #93)
+
 ## [0.11.1] - 2026-12-21
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0, and with Pi-Bolt 1.5.0.

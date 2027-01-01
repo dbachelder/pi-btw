@@ -182,10 +182,10 @@ pi install /absolute/path/to/pi-btw
 
 ### `/btw:model [<provider> <model> <api> | clear]`
 
-- with no args, shows the current effective BTW model and whether it is inherited or overridden
-- with values, sets a BTW-only model override
-- `clear` removes the override and returns BTW to inheriting the main thread model
-- if the configured BTW model has no credentials, BTW warns and falls back to the main thread model
+- with no args, shows the current effective BTW model and where it comes from: this session's override, the [default in `btw.json`](#default-btw-model), or the main thread
+- with values, sets a BTW-only model override for this session
+- `clear` removes the override, so BTW uses the `btw.json` default if there is one, otherwise the main thread model
+- BTW picks the first usable model in that order: override, `btw.json` default, main thread model. A model that has no credentials, or a default that isn't a known model, is skipped with a warning naming the model BTW falls back to
 
 ### `/btw:thinking [<level> | clear]`
 
@@ -203,11 +203,34 @@ BTW is implemented as an actual pi sub-session with its own in-memory session st
 - contextual `/btw` threads seed that sub-session from the current main-session branch while filtering out BTW-visible notes from the parent context
 - `/btw:tangent` starts the same BTW UI in a contextless mode with no inherited main-session conversation
 - `/btw:ask` seeds the same main-session context as `/btw` but restricts the child session's tool surface to pi's read-only tools, so the boundary is structural rather than prompt-based
-- BTW can inherit the main thread model/thinking settings or use BTW-only overrides via `/btw:model` and `/btw:thinking`
+- BTW can inherit the main thread model/thinking settings, use a default model from `btw.json`, or use BTW-only overrides via `/btw:model` and `/btw:thinking`
 - `/btw:summarize` uses the current effective BTW model but keeps thinking off
 - the overlay transcript/status line is driven from sub-session events, so tool activity, streaming deltas, failures, and recovery are all visible without scraping rendered output
 - child prompts preserve the main session's instructions and append an authoritative list of their own tools; inherited tool/skill instructions and historical tool calls do not grant additional capabilities
 - handoff commands (`/btw:inject` and `/btw:summarize`) read from the BTW sub-session thread rather than maintaining a separate manual transcript model, except after `/btw:compact`, where the child's rewritten messages no longer map onto the hidden thread and handoff falls back to the recorded exchanges
+
+### Default BTW model
+
+To give BTW its own model in every session, new or resumed, without changing
+the main thread's model, set `model` in `~/.pi/agent/btw.json` (or `btw.json`
+in your `PI_CODING_AGENT_DIR`):
+
+```json
+{
+  "model": { "provider": "anthropic", "id": "claude-haiku-4-5" }
+}
+```
+
+`provider` and `id` are the first two values you would pass to `/btw:model`;
+BTW looks the model up in Pi's model registry, which supplies its API. A
+trusted project's `.pi/btw.json` can set its own `model`, which replaces the
+global one.
+
+A session's `/btw:model` override still wins, and `/btw:model clear` returns
+to this default. If the default isn't a known model, has no credentials, or
+`btw.json` can't be read, BTW warns and uses the main thread model. The file is
+read each time BTW starts a child session, so an edit applies from the next
+BTW prompt after `/btw:clear`, or in any new session.
 
 ### Opt-in extension tools
 

@@ -31,6 +31,7 @@ const {
   readBtwExtensionSourcesMock,
   readBtwProviderExtensionSourcesMock,
   readBtwWorkspaceModeMock,
+  readBtwDefaultModelMock,
   loadBtwExtensionResourcesMock,
   createBtwSshWorkspaceMock,
 } = vi.hoisted(() => ({
@@ -68,6 +69,7 @@ const {
   readBtwExtensionSourcesMock: vi.fn(),
   readBtwProviderExtensionSourcesMock: vi.fn(),
   readBtwWorkspaceModeMock: vi.fn(),
+  readBtwDefaultModelMock: vi.fn(),
   loadBtwExtensionResourcesMock: vi.fn(),
   createBtwSshWorkspaceMock: vi.fn(),
 }));
@@ -76,6 +78,7 @@ vi.mock("../extensions/btw-extension-tools", () => ({
   readBtwExtensionSources: readBtwExtensionSourcesMock,
   readBtwProviderExtensionSources: readBtwProviderExtensionSourcesMock,
   readBtwWorkspaceMode: readBtwWorkspaceModeMock,
+  readBtwDefaultModel: readBtwDefaultModelMock,
   loadBtwExtensionResources: loadBtwExtensionResourcesMock,
 }));
 
@@ -1011,6 +1014,7 @@ function resetBtwRuntimeMocks() {
   readBtwExtensionSourcesMock.mockReset().mockResolvedValue([]);
   readBtwProviderExtensionSourcesMock.mockReset().mockResolvedValue([]);
   readBtwWorkspaceModeMock.mockReset().mockResolvedValue("local");
+  readBtwDefaultModelMock.mockReset().mockResolvedValue(undefined);
   loadBtwExtensionResourcesMock.mockReset();
   createBtwSshWorkspaceMock.mockReset();
 
@@ -1718,6 +1722,155 @@ describe("btw runtime behavior", () => {
         ),
       ),
     ).toBe(true);
+  });
+
+  describe("BTW default model from btw.json", () => {
+    const configPath = "/home/user/.pi/agent/btw.json";
+    const useDefault = (provider = "default-provider", id = "default-model") =>
+      readBtwDefaultModelMock.mockResolvedValue({ provider, id, configPath });
+    const createDefaultHarness = (entries?: SessionEntry[]) => {
+      const harness = createHarness(entries);
+      harness.registerModel("default-provider", "default-model", "default-api");
+      return harness;
+    };
+    const warnings = (harness: ReturnType<typeof createHarness>) =>
+      harness.notifications.filter((entry) => entry.type === "warning").map((entry) => entry.message);
+
+    it("uses the configured default when no override is set and reports where it came from", async () => {
+      useDefault();
+      const harness = createDefaultHarness();
+
+      await harness.runSessionStart();
+      await harness.command("btw:model", "");
+      expect(harness.notifications.at(-1)).toEqual({
+        message: `BTW model: default-provider/default-model (default-api) (default from ${configPath}).`,
+        type: "info",
+      });
+      expect(readBtwDefaultModelMock).toHaveBeenCalledWith({ cwd: "/test/project", agentDir: expect.any(String), projectTrusted: true });
+
+      await harness.command("btw", "first question");
+      expect(createAgentSessionMock.mock.calls[0][0].model).toEqual({ provider: "default-provider", id: "default-model", api: "default-api" });
+      expect(warnings(harness)).toEqual([]);
+    });
+
+    it("lets a session override win over the default, and clearing it returns to the default", async () => {
+      useDefault();
+      const harness = createDefaultHarness();
+
+      await harness.runSessionStart();
+      await harness.command("btw:model", "fast-provider fast-model custom-api");
+      await harness.command("btw", "first question");
+      expect(createAgentSessionMock.mock.calls[0][0].model).toEqual({ provider: "fast-provider", id: "fast-model", api: "custom-api" });
+
+      await harness.command("btw:model", "clear");
+      expect(harness.notifications.at(-1)?.message).toBe(
+        `BTW model override cleared. BTW model: default-provider/default-model (default-api) (default from ${configPath}).`,
+      );
+      await harness.command("btw", "second question");
+      expect(createAgentSessionMock.mock.calls[1][0].model).toEqual({ provider: "default-provider", id: "default-model", api: "default-api" });
+    });
+
+    it("applies to a resumed session whose saved override was cleared", async () => {
+      useDefault();
+      const harness = createDefaultHarness([
+        {
+          type: "custom",
+          customType: "btw-model-override",
+          data: { action: "set", provider: "fast-provider", id: "fast-model", api: "custom-api", timestamp: 1 },
+        },
+        { type: "custom", customType: "btw-model-override", data: { action: "clear", timestamp: 2 } },
+      ] as unknown as SessionEntry[]);
+
+      await harness.runSessionStart();
+      await harness.command("btw", "resumed question");
+      expect(createAgentSessionMock.mock.calls[0][0].model).toEqual({ provider: "default-provider", id: "default-model", api: "default-api" });
+    });
+
+    it("keeps a resumed session's saved override ahead of the default", async () => {
+      useDefault();
+      const harness = createDefaultHarness([
+        {
+          type: "custom",
+          customType: "btw-model-override",
+          data: { action: "set", provider: "fast-provider", id: "fast-model", api: "custom-api", timestamp: 1 },
+        },
+      ] as unknown as SessionEntry[]);
+
+      await harness.runSessionStart();
+      await harness.command("btw", "resumed question");
+      expect(createAgentSessionMock.mock.calls[0][0].model).toEqual({ provider: "fast-provider", id: "fast-model", api: "custom-api" });
+    });
+
+    it("falls back from an override without credentials to the default, with a warning", async () => {
+      useDefault();
+      const harness = createDefaultHarness();
+      harness.setCredentialResolver((model) => (model.provider === "fast-provider" ? undefined : "key"));
+
+      await harness.runSessionStart();
+      await harness.command("btw:model", "fast-provider fast-model custom-api");
+      await harness.command("btw", "first question");
+
+      expect(createAgentSessionMock.mock.calls[0][0].model).toEqual({ provider: "default-provider", id: "default-model", api: "default-api" });
+      expect(warnings(harness)).toContain(
+        "Configured BTW model fast-provider/fast-model (custom-api) has no credentials. Falling back to BTW default model default-provider/default-model (default-api).",
+      );
+    });
+
+    it("falls back to the main model with a warning when the default has no credentials", async () => {
+      useDefault();
+      const harness = createDefaultHarness();
+      harness.setCredentialResolver((model) => (model.provider === "default-provider" ? undefined : "key"));
+
+      await harness.runSessionStart();
+      await harness.command("btw", "first question");
+
+      expect(createAgentSessionMock.mock.calls[0][0].model).toBe(harness.baseCtx.model);
+      expect(warnings(harness)).toContain(
+        `BTW default model default-provider/default-model (default-api) from ${configPath} has no credentials. Falling back to main model test-provider/test-model (openai-responses).`,
+      );
+      await harness.command("btw:model", "");
+      expect(harness.notifications.at(-1)?.message).toContain("BTW model: test-provider/test-model (openai-responses) (inherited fallback).");
+    });
+
+    it("falls back to the main model with a warning when the default is not a known model", async () => {
+      useDefault("missing-provider", "missing-model");
+      const harness = createDefaultHarness();
+      const find = harness.baseCtx.modelRegistry.find as unknown as ReturnType<typeof vi.fn>;
+      const registryFind = find.getMockImplementation()!;
+      find.mockImplementation((provider: string, id: string) => (provider === "missing-provider" ? undefined : registryFind(provider, id)));
+
+      await harness.runSessionStart();
+      await harness.command("btw", "first question");
+
+      expect(createAgentSessionMock.mock.calls[0][0].model).toBe(harness.baseCtx.model);
+      expect(warnings(harness)).toContain(
+        `BTW default model missing-provider/missing-model from ${configPath} is not a known model. Falling back to main model test-provider/test-model (openai-responses).`,
+      );
+    });
+
+    it("falls back to the main model with a warning when btw.json cannot be read", async () => {
+      readBtwDefaultModelMock.mockRejectedValue(new Error(`Invalid BTW config ${configPath}: expected JSON.`));
+      const harness = createDefaultHarness();
+
+      await harness.runSessionStart();
+      await harness.command("btw", "first question");
+
+      expect(createAgentSessionMock.mock.calls[0][0].model).toBe(harness.baseCtx.model);
+      expect(warnings(harness)).toContain(
+        `Could not read the BTW default model: Invalid BTW config ${configPath}: expected JSON. Falling back to main model test-provider/test-model (openai-responses).`,
+      );
+    });
+
+    it("does not read btw.json while a usable override is set", async () => {
+      useDefault();
+      const harness = createDefaultHarness();
+
+      await harness.runSessionStart();
+      await harness.command("btw:model", "fast-provider fast-model custom-api");
+      readBtwDefaultModelMock.mockClear();
+      await harness.command("btw", "first question");
+      expect(readBtwDefaultModelMock).not.toHaveBeenCalled();
+    });
   });
 
   it("disposing an active BTW session on override change preserves the hidden thread and applies the new settings next turn", async () => {

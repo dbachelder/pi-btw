@@ -16,7 +16,28 @@ function resolveSource(source: string, configPath: string): string {
 }
 
 type BtwSourceList = "extensions" | "providerExtensions";
-type BtwConfig = { extensions?: string[]; providerExtensions?: string[]; workspace?: "local" | "ssh" };
+/** A model named in btw.json, looked up in Pi's model registry by provider and id. */
+export type BtwDefaultModel = { provider: string; id: string; configPath: string };
+type BtwConfig = {
+  extensions?: string[];
+  providerExtensions?: string[];
+  workspace?: "local" | "ssh";
+  model?: BtwDefaultModel;
+};
+const BTW_CONFIG_KEYS = ["extensions", "providerExtensions", "workspace", "model"];
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function readModel(value: unknown, path: string): BtwDefaultModel {
+  const fields = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value) : undefined;
+  const model = value as Record<string, unknown>;
+  if (!fields || fields.some((field) => field !== "provider" && field !== "id") || !isNonEmptyString(model.provider) || !isNonEmptyString(model.id)) {
+    throw new Error(`Invalid BTW config ${path}: "model" must be {"provider": "<provider>", "id": "<model id>"}.`);
+  }
+  return { provider: model.provider.trim(), id: model.id.trim(), configPath: path };
+}
 
 /** Only the named source lists are validated, so an unrelated bad list cannot break this read. */
 async function readConfig(path: string, lists: readonly BtwSourceList[]): Promise<BtwConfig | undefined> {
@@ -38,13 +59,14 @@ async function readConfig(path: string, lists: readonly BtwSourceList[]): Promis
     throw new Error(`Invalid BTW config ${path}: expected an object.`);
   }
   const fields = Object.keys(config);
-  if (fields.some((field) => field !== "extensions" && field !== "providerExtensions" && field !== "workspace")) {
-    throw new Error(`Invalid BTW config ${path}: only "extensions", "providerExtensions" and "workspace" keys are supported.`);
+  if (fields.some((field) => !BTW_CONFIG_KEYS.includes(field))) {
+    throw new Error(`Invalid BTW config ${path}: only "extensions", "providerExtensions", "workspace" and "model" keys are supported.`);
   }
   if ("workspace" in config && config.workspace !== "local" && config.workspace !== "ssh") {
     throw new Error(`Invalid BTW config ${path}: "workspace" must be "local" or "ssh".`);
   }
   const result: BtwConfig = "workspace" in config ? { workspace: config.workspace as "local" | "ssh" } : {};
+  if ("model" in config) result.model = readModel(config.model, path);
   for (const list of lists) {
     if (!(list in config)) continue;
     const sources: unknown = (config as Record<string, unknown>)[list];
@@ -94,6 +116,20 @@ export async function readBtwWorkspaceMode(options: {
   const globalConfig = await readConfig(join(options.agentDir, "btw.json"), []);
   const projectConfig = options.projectTrusted ? await readConfig(join(options.cwd, ".pi", "btw.json"), []) : undefined;
   return projectConfig?.workspace ?? globalConfig?.workspace ?? "local";
+}
+
+/**
+ * The model BTW uses when no /btw:model override is set. A trusted project's model
+ * replaces the global one. Read on every resolution, so edits apply to new children.
+ */
+export async function readBtwDefaultModel(options: {
+  cwd: string;
+  agentDir: string;
+  projectTrusted: boolean;
+}): Promise<BtwDefaultModel | undefined> {
+  const globalConfig = await readConfig(join(options.agentDir, "btw.json"), []);
+  const projectConfig = options.projectTrusted ? await readConfig(join(options.cwd, ".pi", "btw.json"), []) : undefined;
+  return projectConfig?.model ?? globalConfig?.model;
 }
 
 async function canonicalPath(path: string): Promise<string> {
